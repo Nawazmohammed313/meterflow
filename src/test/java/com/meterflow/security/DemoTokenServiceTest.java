@@ -142,7 +142,7 @@ class DemoTokenServiceTest {
     String challenge = tokens.issueMfaChallengeToken(owner());
     Jwt jwt = tokens.verifyMfaChallengeToken(challenge);
     assertThat(jwt.getSubject()).isEqualTo("demo-owner");
-    assertThat(jwt.getClaim("mfa_challenge")).isEqualTo(true);
+    assertThat((Boolean) jwt.getClaim("mfa_challenge")).isEqualTo(true);
     // A normal access token is not a challenge token.
     DemoTokenService.TokenPair pair = tokens.issuePair(owner(), "test-agent", "127.0.0.1");
     assertThatThrownBy(() -> tokens.verifyMfaChallengeToken(pair.accessToken()))
