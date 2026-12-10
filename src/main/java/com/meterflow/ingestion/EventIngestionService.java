@@ -80,7 +80,7 @@ public class EventIngestionService {
         objectMapper,
         metrics,
         null,
-        false);
+        "sync");
   }
 
   /**
