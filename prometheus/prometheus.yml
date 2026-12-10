@@ -1,0 +1,18 @@
+# meterflow — Prometheus scrape config (local dev).
+global:
+  scrape_interval: 15s
+
+rule_files:
+  - "alert-rules.yml"
+
+scrape_configs:
+  - job_name: meterflow
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["app:8080"]
+  # Aggregation worker (split shape only — ADR-0011). Down until the
+  # split profile runs; that is expected, not an outage.
+  - job_name: meterflow-aggregation-worker
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["aggregation-worker:8081"]

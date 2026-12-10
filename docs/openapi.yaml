@@ -1,0 +1,804 @@
+# meterflow — OpenAPI 3.0 contract (hand-maintained, reviewed copy).
+#
+# Source of truth for the running service is the generated spec:
+#   GET /v3/api-docs        (springdoc, see OpenApiConfig)
+#   GET /swagger-ui.html    (interactive UI)
+# This file is the reviewed contract. It was written from the controllers
+# in src/main/java/com/meterflow/api/ (verified 2026-12-10) — if an
+# endpoint changes, update this file in the same commit.
+#
+# Auth: all /api/v1/** endpoints require a JWT Bearer token from the
+# demo identity provider (/auth/demo/login — username/password + MFA,
+# JWT + refresh-token rotation; roles OWNER, ADMIN, MEMBER). Reads are
+# additionally subject-scoped: a caller can only read subjects in their
+# allow-list (@tenantAuthorization, 403 otherwise). Ingestion is
+# OWNER/ADMIN/MEMBER. The X-Api-Key header on ingestion is still the
+# Redis token-bucket rate-limit identity, not an authentication
+# credential. OpenAPI docs (/v3/api-docs, /swagger-ui.html) are public
+# by design in their own filter chain; the endpoints still need a JWT.
+#
+# Error model: 400 validation, 401 missing/invalid Bearer <redacted>, 403 wrong
+# role or subject outside the caller's allow-list, 404 not found,
+# 409 same transaction_id with a different subject (see IngestionResult),
+# 422 DLQ event cannot be replayed, 429 rate-limited with a Retry-After
+# header, 500 unexpected (no stack trace in the body).
+openapi: 3.0.3
+info:
+  title: meterflow API
+  version: 0.1.0
+  description: >-
+    Real-time usage metering: idempotent event ingestion (REST + Kafka),
+    windowed billable aggregation, and prepaid-credit entitlements.
+    A retry with the same transaction_id is a DUPLICATE, never a double count.
+  license:
+    name: Proprietary — Copyright (c) 2026 Mohammed Nawaz. All Rights Reserved.
+servers:
+  - url: http://localhost:8080
+    description: Local dev (docker compose up --build)
+tags:
+  - name: Ingestion
+    description: Accept usage events (REST; Kafka ingest uses the same service).
+  - name: Usage
+    description: Billing read model — windowed aggregates.
+  - name: Entitlements
+    description: Prepaid credits and the append-only credit ledger.
+  - name: Metrics
+    description: Billable metric definitions (what can be metered).
+  - name: DLQ
+    description: Dead-letter events — list and replay.
+  - name: Auth (demo)
+    description: Demo identity provider — login, MFA, sessions, API keys.
+  - name: Operations
+    description: Actuator health/metrics (not part of the billing API).
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/events:
+    post:
+      tags: [Ingestion]
+      summary: Ingest one usage event
+      description: >-
+        Requires a JWT (OWNER, ADMIN or MEMBER). 202 Accepted the first
+        time a transaction_id is seen; 200 with status DUPLICATE on
+        retry (same transaction_id + subject) — the event is not counted
+        again. Validation failures are 400. When the per-key token
+        bucket is exhausted the response is 429 with a Retry-After
+        header (seconds).
+      parameters:
+        - $ref: "#/components/parameters/ApiKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UsageEventRequest"
+            example:
+              transaction_id: "txn-2026-12-10-0001"
+              subject: "customer-acme"
+              type: "api_calls"
+              value: 1
+              occurred_at: "2026-12-10T04:00:00Z"
+              properties: { endpoint: "/v1/invoices" }
+      responses:
+        "202":
+          description: Accepted — first sight of this transaction_id.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IngestionResult" }
+        "200":
+          description: Duplicate — already recorded, not counted again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IngestionResult" }
+              example:
+                transactionId: "txn-2026-12-10-0001"
+                subject: "customer-acme"
+                metric: "api_calls"
+                status: "DUPLICATE"
+        "400":
+          description: Validation failure (missing/invalid fields).
+        "401":
+          description: Missing/invalid Bearer token, or unknown/revoked/expired X-Api-Key without the ingest scope.
+        "403":
+          description: Subject not in the caller's allow-list, or the API key's tenant/subjects do not cover this event.
+        "429":
+          description: Rate limited — see Retry-After header.
+          headers:
+            Retry-After:
+              schema: { type: integer }
+              description: Seconds to wait before retrying.
+  /api/v1/events/batch:
+    post:
+      tags: [Ingestion]
+      summary: Ingest a batch of usage events (max 100)
+      description: >-
+        Returns a per-event result list; one bad event becomes a FAILED
+        result for that event only and never aborts the batch. A batch
+        larger than 100 events is rejected with 400.
+      parameters:
+        - $ref: "#/components/parameters/ApiKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              maxItems: 100
+              items: { $ref: "#/components/schemas/UsageEventRequest" }
+      responses:
+        "202":
+          description: Batch processed; inspect the per-event results.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/IngestionResult" }
+        "400":
+          description: Batch larger than 100 events, or malformed body.
+        "401":
+          description: Missing/invalid Bearer token, or bad X-Api-Key.
+        "403":
+          description: Subject not in the caller's allow-list, or the API key does not cover a subject in the batch.
+        "429":
+          description: Rate limited — see Retry-After header.
+  /api/v1/usage/{subject}:
+    get:
+      tags: [Usage]
+      summary: Windowed aggregates for a subject + metric
+      description: >-
+        A single indexed lookup over aggregated_usage — it never scans
+        raw events. Windows are HOURLY or DAILY.
+      parameters:
+        - name: subject
+          in: path
+          required: true
+          schema: { type: string }
+          example: "customer-acme"
+        - name: metric
+          in: query
+          required: true
+          schema: { type: string }
+          example: "api_calls"
+        - name: window
+          in: query
+          schema: { type: string, enum: [HOURLY, DAILY], default: HOURLY }
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Aggregates in the requested windows.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AggregatedUsage" }
+  /api/v1/usage/{subject}/page:
+    get:
+      tags: [Usage]
+      summary: Windowed aggregates, cursor-paginated
+      description: >-
+        Same query as GET /api/v1/usage/{subject}, but with opaque
+        cursor pagination (ADR-0012): a cursor is a (timestamp, id)
+        keyset position, URL-safe Base64. Clients must not build or
+        parse cursors — only pass back what the API returned. Offset
+        pagination is deliberately not offered: rows are inserted
+        concurrently, so a page boundary can shift between requests.
+      parameters:
+        - name: subject
+          in: path
+          required: true
+          schema: { type: string }
+        - name: metric
+          in: query
+          required: true
+          schema: { type: string }
+        - name: window
+          in: query
+          schema: { type: string, enum: [HOURLY, DAILY], default: HOURLY }
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50 }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+          description: Opaque cursor from a previous page's nextCursor.
+      responses:
+        "200":
+          description: One page of aggregates plus the next cursor (null when done).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/AggregatedUsage" }
+                  nextCursor: { type: string, nullable: true }
+                  hasMore: { type: boolean }
+  /api/v1/entitlements/{subject}:
+    get:
+      tags: [Entitlements]
+      summary: Entitlements (included units, credit balance) for a subject
+      parameters:
+        - name: subject
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Entitlements for the subject.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Entitlement" }
+  /api/v1/entitlements/{subject}/ledger:
+    get:
+      tags: [Entitlements]
+      summary: Append-only credit ledger for a subject
+      description: >-
+        The ledger is the truth; Entitlement.credit_balance is a cached
+        total. If they disagree, the ledger wins (see docs/runbooks/incident.md §5).
+      parameters:
+        - name: subject
+          in: path
+          required: true
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100, minimum: 1, maximum: 500 }
+          description: Maximum rows returned (bounded — the ledger grows without bound).
+      responses:
+        "200":
+          description: Credit ledger entries, oldest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/CreditLedgerEntry" }
+  /api/v1/entitlements/{subject}/{metric}/top-up:
+    post:
+      tags: [Entitlements]
+      summary: Add prepaid credits for a subject + metric
+      description: OWNER or ADMIN only, and the subject must be in the caller's allow-list.
+      parameters:
+        - name: subject
+          in: path
+          required: true
+          schema: { type: string }
+        - name: metric
+          in: path
+          required: true
+          schema: { type: string }
+          example: "api_calls"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { type: number, format: decimal, example: 50.00 }
+      responses:
+        "200":
+          description: Updated entitlement (new credit balance).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Entitlement" }
+        "400":
+          description: amount missing or not positive.
+        "403":
+          description: Caller lacks OWNER/ADMIN, or subject not in the allow-list.
+  /api/v1/metrics:
+    get:
+      tags: [Metrics]
+      summary: List billable metric definitions
+      description: >-
+        Served from a Redis cache of the rendered JSON (ADR-0010); a
+        cache hit returns byte-identical JSON to a miss. Any
+        authenticated caller.
+      responses:
+        "200":
+          description: Metric definitions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/BillableMetric" }
+    post:
+      tags: [Metrics]
+      summary: Create a billable metric definition
+      description: >-
+        OWNER or ADMIN only. Creating a metric invalidates the list
+        cache immediately, so the new meter is visible without waiting
+        out the 5-minute TTL. name is unique.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BillableMetric" }
+      responses:
+        "201":
+          description: Metric created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillableMetric" }
+        "400":
+          description: Validation failed.
+        "403":
+          description: Caller lacks OWNER or ADMIN.
+  /api/v1/dlq:
+    get:
+      tags: [DLQ]
+      summary: List dead-letter events
+      description: Recent events, or only the still-pending ones. Also returns the pending count.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50 }
+          description: Maximum rows returned.
+        - name: pendingOnly
+          in: query
+          schema: { type: boolean, default: false }
+          description: Only events that have not been replayed yet.
+      responses:
+        "200":
+          description: pending count + events.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pending: { type: integer, format: int64 }
+                  events:
+                    type: array
+                    items: { $ref: "#/components/schemas/DlqEvent" }
+  /api/v1/dlq/{id}/replay:
+    post:
+      tags: [DLQ]
+      summary: Replay one dead-letter event
+      description: >-
+        Re-sends the event through ingestion. Safe to retry: the
+        consumer deduplicates on transaction_id, so a replay can never
+        double-count. 422 when the event is in a state that cannot be
+        replayed.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: Replayed event.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DlqEvent" }
+        "404":
+          description: No DLQ event with this id.
+        "422":
+          description: Event cannot be replayed in its current state.
+  /auth/demo/login:
+    post:
+      tags: [Auth (demo)]
+      summary: Demo login (username + password, MFA may be required)
+      description: Public endpoint of the demo identity provider.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        "200":
+          description: Tokens, or an MFA challenge when MFA is enabled.
+          content:
+            application/json:
+              schema: { type: object, description: "See AuthController — access/refresh tokens or an MFA challenge token." }
+  /auth/demo/refresh:
+    post:
+      tags: [Auth (demo)]
+      summary: Rotate a refresh token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        "200":
+          description: New access + refresh tokens (old refresh token is revoked).
+  /auth/logout:
+    post:
+      tags: [Auth (demo)]
+      summary: Log out (revoke one refresh token)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refreshToken: { type: string }
+      responses:
+        "200": { description: Logged out. }
+  /auth/logout-all:
+    post:
+      tags: [Auth (demo)]
+      summary: Revoke all sessions for the caller
+      responses:
+        "200": { description: All sessions revoked. }
+  /auth/sessions:
+    get:
+      tags: [Auth (demo)]
+      summary: List the caller's sessions
+      responses:
+        "200":
+          description: Sessions (family ids, devices, last use).
+          content:
+            application/json:
+              schema: { type: object }
+  /auth/sessions/{familyId}:
+    delete:
+      tags: [Auth (demo)]
+      summary: Revoke one session family
+      parameters:
+        - name: familyId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Session revoked. }
+  /auth/demo/mfa/challenge:
+    post:
+      tags: [Auth (demo)]
+      summary: Answer an MFA challenge during login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [challengeToken, code]
+              properties:
+                challengeToken: { type: string }
+                code: { type: string }
+      responses:
+        "200": { description: Tokens (MFA satisfied). }
+  /auth/demo/mfa/status:
+    get:
+      tags: [Auth (demo)]
+      summary: Whether the caller has MFA enrolled
+      responses:
+        "200":
+          description: MFA status.
+          content:
+            application/json:
+              schema: { type: object }
+  /auth/demo/mfa/enroll:
+    post:
+      tags: [Auth (demo)]
+      summary: Start MFA enrolment (returns a TOTP secret/QR payload)
+      responses:
+        "200":
+          description: Enrolment data.
+          content:
+            application/json:
+              schema: { type: object }
+  /auth/demo/mfa/verify:
+    post:
+      tags: [Auth (demo)]
+      summary: Verify a TOTP code to complete enrolment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        "200": { description: MFA enrolled. }
+  /auth/demo/mfa/disable:
+    post:
+      tags: [Auth (demo)]
+      summary: Disable MFA for the caller
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        "200": { description: MFA disabled. }
+  /auth/admin/invitations:
+    post:
+      tags: [Auth (demo)]
+      summary: Invite a user to a tenant (OWNER only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, tenantId]
+              properties:
+                username: { type: string }
+                tenantId: { type: string }
+      responses:
+        "200":
+          description: Invitation created.
+          content:
+            application/json:
+              schema: { type: object }
+  /auth/demo/accept-invitation:
+    post:
+      tags: [Auth (demo)]
+      summary: Accept an invitation and set a password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string }
+                password: { type: string }
+      responses:
+        "200": { description: Invitation accepted. }
+  /auth/api-keys:
+    post:
+      tags: [Auth (demo)]
+      summary: Create an API key (OWNER or ADMIN)
+      description: >-
+        Mints a scoped ingestion key (name, tenantId, subjects, scopes,
+        rateLimitPerMinute, expiresAt). The secret is returned once, at
+        creation — store it now; it is hashed at rest and never shown
+        again. A key alone authenticates nothing: ingestion still needs
+        a Bearer JWT, and the key must agree with the token on tenant
+        and subject.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                tenantId: { type: string }
+                subjects:
+                  type: array
+                  items: { type: string }
+                scopes:
+                  type: array
+                  items: { type: string }
+                rateLimitPerMinute: { type: integer }
+                expiresAt: { type: string, format: date-time }
+      responses:
+        "201":
+          description: Created key (secret shown once).
+          content:
+            application/json:
+              schema: { type: object }
+    get:
+      tags: [Auth (demo)]
+      summary: List API keys (OWNER or ADMIN)
+      responses:
+        "200":
+          description: API keys (secrets never returned on list).
+          content:
+            application/json:
+              schema: { type: object }
+  /auth/api-keys/{id}/rotate:
+    post:
+      tags: [Auth (demo)]
+      summary: Rotate an API key (OWNER or ADMIN)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: New secret (shown once).
+          content:
+            application/json:
+              schema: { type: object }
+  /auth/api-keys/{id}/revoke:
+    post:
+      tags: [Auth (demo)]
+      summary: Revoke an API key (OWNER or ADMIN)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Key revoked. }
+  /auth/admin/audit:
+    get:
+      tags: [Auth (demo)]
+      summary: Auth audit log (OWNER or ADMIN)
+      responses:
+        "200":
+          description: Audit entries.
+          content:
+            application/json:
+              schema: { type: object }
+  /auth/oidc/config:
+    get:
+      tags: [Auth (demo)]
+      summary: OIDC discovery config for the demo provider
+      security: []
+      responses:
+        "200":
+          description: OIDC configuration.
+          content:
+            application/json:
+              schema: { type: object }
+  /.well-known/jwks.json:
+    get:
+      tags: [Auth (demo)]
+      summary: Public JWKS for verifying demo JWTs
+      security: []
+      responses:
+        "200":
+          description: JSON Web Key Set.
+          content:
+            application/json:
+              schema: { type: object }
+  /actuator/health:
+    get:
+      tags: [Operations]
+      summary: Liveness/readiness (used by the docker-compose healthcheck)
+      responses:
+        "200": { description: Service is up. }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        Demo JWT (roles OWNER, ADMIN, MEMBER). Reads are additionally
+        subject-scoped to the caller's allow-list.
+  parameters:
+    ApiKeyHeader:
+      name: X-Api-Key
+      in: header
+      required: false
+      schema: { type: string }
+      description: >-
+        Optional scoped ingestion key (scope: ingest), sent alongside
+        the Bearer JWT. When present it is verified (unknown, revoked,
+        expired or wrong scope is 401) and must agree with the token on
+        tenant and subject (403 otherwise); it selects the rate-limit
+        bucket. A key alone authenticates nothing — the JWT is required.
+  schemas:
+    UsageEventRequest:
+      type: object
+      required: [transaction_id, subject, type, value, occurred_at]
+      properties:
+        transaction_id:
+          type: string
+          maxLength: 128
+          description: Client-chosen idempotency key, unique per subject.
+        subject:
+          type: string
+          maxLength: 128
+          description: Who the usage belongs to (e.g. customer-acme).
+        type:
+          type: string
+          maxLength: 128
+          description: Billable metric name (e.g. api_calls, tokens_used).
+        value:
+          type: number
+          format: decimal
+          minimum: 0
+        occurred_at:
+          type: string
+          format: date-time
+        properties:
+          type: object
+          additionalProperties: true
+          description: Free-form event attributes, stored as JSON.
+    IngestionResult:
+      type: object
+      properties:
+        transactionId: { type: string }
+        status:
+          type: string
+          enum: [ACCEPTED, DUPLICATE, FAILED]
+          description: >-
+            ACCEPTED = counted; DUPLICATE = retry, not counted again;
+            FAILED = rejected for this event only (batch ingest).
+        subject: { type: string }
+        metric: { type: string }
+    AggregatedUsage:
+      type: object
+      description: Field names are camelCase (Jackson default for the JPA entity).
+      properties:
+        subject: { type: string }
+        metricName: { type: string }
+        windowType: { type: string, enum: [HOURLY, DAILY] }
+        windowStart: { type: string, format: date-time }
+        windowEnd: { type: string, format: date-time }
+        sumValue: { type: number, format: decimal }
+        eventCount: { type: integer, format: int64 }
+        maxValue: { type: number, format: decimal, nullable: true }
+        updatedAt: { type: string, format: date-time }
+    Entitlement:
+      type: object
+      properties:
+        subject: { type: string }
+        metricName: { type: string }
+        includedUnits: { type: number, format: decimal }
+        overagePricePerUnit: { type: number, format: decimal, nullable: true }
+        creditBalance: { type: number, format: decimal }
+        periodStart: { type: string, format: date-time }
+        periodEnd: { type: string, format: date-time }
+    CreditLedgerEntry:
+      type: object
+      description: One append-only credit movement. No UPDATE/DELETE in the app.
+      properties:
+        subject: { type: string }
+        metricName: { type: string }
+        amount: { type: number, format: decimal, description: "Negative = debit (usage consumed)." }
+        balanceAfter: { type: number, format: decimal }
+        type: { type: string, enum: [DEBIT, TOP_UP, OVERAGE_EXCEEDED] }
+        referenceTransactionId: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+    BillableMetric:
+      type: object
+      description: A billable metric definition — what can be metered, and how it rolls up.
+      properties:
+        id: { type: integer, format: int64, nullable: true }
+        name: { type: string, example: "api_calls" }
+        description: { type: string, nullable: true }
+        aggregationType: { type: string, enum: [SUM, COUNT, MAX], default: SUM }
+        unit: { type: string, nullable: true, example: "calls" }
+        active: { type: boolean, default: true }
+    DlqEvent:
+      type: object
+      description: A dead-letter event — an event that failed ingestion and awaits replay.
+      properties:
+        id: { type: integer, format: int64 }
+        transactionId: { type: string }
+        subject: { type: string }
+        payloadJson: { type: string }
+        errorMessage: { type: string, nullable: true }
+        sourceTopic: { type: string, nullable: true }
+        status: { type: string, example: "PENDING", description: "PENDING, or REPLAYED after a successful replay." }
+        createdAt: { type: string, format: date-time }
+        replayedAt: { type: string, format: date-time, nullable: true }

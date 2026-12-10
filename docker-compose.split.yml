@@ -1,0 +1,50 @@
+# meterflow — split-shape Compose override (ADR-0010, ADR-0011).
+#
+# Default `docker compose up` runs one process with synchronous
+# aggregation (ADR-0007). This file adds the split shape:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.split.yml \
+#       --profile split up --build
+#
+# What changes:
+#   - `aggregation-worker` runs as a second deployable of the same
+#     image (port 8081), with METERFLOW_AGGREGATION_MODE=async.
+#   - The app also runs in async mode, so it persists raw events and
+#     publishes them to usage-events after commit instead of applying
+#     aggregation inline; the worker applies aggregation + entitlement.
+#   - Both deployables share the `meterflow` database (ADR-0010 —
+#     table ownership, not database-per-service, yet).
+#   - Nothing else changes: same Kafka, Redis, dashboard.
+services:
+  aggregation-worker:
+    profiles: ["split"]
+    build: .
+    container_name: meterflow-aggregation-worker
+    ports:
+      - "8081:8081"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/meterflow
+      SPRING_DATASOURCE_USERNAME: meterflow
+      # Same password as the app / postgres services; override via .env.
+      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:-${POSTGRES_PASSWORD:-meterflow}}
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: "6379"
+      METERFLOW_AGGREGATION_MODE: "async"
+      SERVER_PORT: "8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  app:
+    environment:
+      METERFLOW_AGGREGATION_MODE: "async"

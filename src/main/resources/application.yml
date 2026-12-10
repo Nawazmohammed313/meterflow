@@ -1,0 +1,178 @@
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+  application:
+    name: meterflow
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/meterflow}
+    username: ${SPRING_DATASOURCE_USERNAME:meterflow}
+    password: ${SPRING_DATASOURCE_PASSWORD:meterflow}
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+      connection-timeout: 5000
+      max-lifetime: 1800000
+      leak-detection-threshold: 30000
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        format_sql: true
+    open-in-view: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      delivery-timeout-ms: 120000
+      request-timeout-ms: 30000
+      max-block-ms: 10000
+      retries: 3
+    consumer:
+      group-id: meterflow-ingestion
+      auto-offset-reset: earliest
+      max-poll-records: 50
+      max-poll-interval-ms: 300000
+      fetch-max-wait-ms: 500
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      timeout: 2s
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+
+meterflow:
+  ingestion:
+    # Redis token-bucket limit, per API key, per minute.
+    rate-limit-per-minute: ${METERFLOW_INGESTION_RATE_LIMIT_PER_MINUTE:600}
+  aggregation:
+    # sync (default): aggregation + entitlement run inside the ingest
+    # transaction (ADR-0007). async: ingest persists the raw event and
+    # publishes it to usage-events after commit; the
+    # aggregation-worker deployable applies aggregation + entitlement
+    # (ADR-0011). Flip with METERFLOW_AGGREGATION_MODE=async.
+    mode: ${METERFLOW_AGGREGATION_MODE:sync}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics, prometheus
+  endpoint:
+    health:
+      show-details: when-authorized
+      probes:
+        enabled: true
+  tracing:
+    sampling:
+      probability: 1.0
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318/v1/traces}
+  metrics:
+    tags:
+      application: meterflow
+
+server:
+  port: 8080
+  shutdown: graceful
+  tomcat:
+    threads:
+      max: 100
+      min-spare: 10
+    max-connections: 1000
+    connection-timeout: 5s
+
+logging:
+  level:
+    com.meterflow: INFO
+    org.springframework.kafka: WARN
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      kafka-publish:
+        failure-rate-threshold: 50
+        minimum-number-of-calls: 5
+        sliding-window-size: 10
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 2
+      kafka-dlq:
+        failure-rate-threshold: 50
+        minimum-number-of-calls: 5
+        sliding-window-size: 10
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 2
+  retry:
+    instances:
+      kafka-publish:
+        max-attempts: 3
+        wait-duration: 200ms
+        exponential-backoff-multiplier: 2.0
+        randomized-wait-factor: 0.5
+      kafka-dlq:
+        max-attempts: 3
+        wait-duration: 200ms
+        exponential-backoff-multiplier: 2.0
+        randomized-wait-factor: 0.5
+
+# Authentication / authorisation (see security/ package, SECURITY.md).
+# Demo issuer is local-only: ephemeral RSA key, demo users below with
+# passwords from the environment. A real IdP replaces it by setting
+# APP_AUTH_JWK_SET_URI (+ issuer/audience) and APP_AUTH_DEMO_ENABLED=false.
+app:
+  auth:
+    issuer: ${APP_AUTH_ISSUER:https://demo.meterflow.local}
+    audience: ${APP_AUTH_AUDIENCE:meterflow-api}
+    demo-enabled: ${APP_AUTH_DEMO_ENABLED:true}
+    hsts-enabled: ${APP_AUTH_HSTS_ENABLED:false}
+    jwk-set-uri: ${APP_AUTH_JWK_SET_URI:}
+    cors-allowed-origins:
+      - http://localhost:3000
+      - http://localhost:3001
+      - http://localhost:3002
+    oidc:
+      issuer: ${APP_AUTH_OIDC_ISSUER:}
+      client-id: ${APP_AUTH_OIDC_CLIENT_ID:}
+      scopes: openid, profile
+    demo-users:
+      - username: demo-owner
+        tenant-id: demo-tenant
+        roles: [OWNER]
+        subjects: [customer-acme]
+        password-env: DEMO_PASSWORD_DEMO_OWNER
+      - username: demo-admin
+        tenant-id: demo-tenant
+        roles: [ADMIN]
+        subjects: [customer-acme]
+        password-env: DEMO_PASSWORD_DEMO_ADMIN
+      - username: demo-member
+        tenant-id: demo-tenant
+        roles: [MEMBER]
+        subjects: [customer-acme]
+        password-env: DEMO_PASSWORD_DEMO_MEMBER
+      - username: demo-reader
+        tenant-id: demo-tenant
+        roles: [READ_ONLY]
+        subjects: [customer-acme]
+        password-env: DEMO_PASSWORD_DEMO_READER
+
+# OpenAPI / Swagger UI (springdoc-openapi). Swagger UI: /swagger-ui.html;
+# spec: /v3/api-docs (JSON), /v3/api-docs.yaml (YAML). The docs paths are
+# public by design (see SecurityConfig) — they describe the API, no data —
+# while every /api/v1/** operation still needs a Bearer JWT. The committed
+# copy of the spec is docs/openapi.yaml (checked by scripts/check-openapi.py).
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+    tags-sorter: alpha
+    doc-expansion: none
+    display-request-duration: true
+  show-actuator: false

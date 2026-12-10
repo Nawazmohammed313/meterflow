@@ -1,0 +1,9 @@
+# Dependabot — weekly dependency updates (security + version).
+# See SECURITY.md: dependency review runs on every PR, and Dependabot
+# keeps the pinned versions moving.
+version: 2
+updates:
+  - package-ecosystem: maven
+    directory: /
+    schedule:
+      interval: weekly

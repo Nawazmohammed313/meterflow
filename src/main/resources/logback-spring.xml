@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- meterflow logback config: structured logfmt, one line per event.
+     Every line carries correlationId (from CorrelationIdFilter) and, once
+     OpenTelemetry tracing is on the classpath, traceId/spanId (populated
+     by the Micrometer tracing bridge). No message payloads, secrets, or
+     full request bodies are ever logged. See docs/observability.md. -->
+<configuration>
+  <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder>
+      <pattern>%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} level=%level logger=%logger{36} correlationId=%X{correlationId:-none} traceId=%X{traceId:-none} spanId=%X{spanId:-none} thread=%thread %msg%n</pattern>
+    </encoder>
+  </appender>
+  <logger name="org.springframework.kafka" level="WARN"/>
+  <logger name="com.meterflow" level="INFO"/>
+  <root level="INFO">
+    <appender-ref ref="CONSOLE"/>
+  </root>
+</configuration>

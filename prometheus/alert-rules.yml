@@ -1,0 +1,80 @@
+# meterflow — Prometheus alert rules (local dev).
+#
+# This file exists because prometheus.yml references it (rule_files).
+# One alert, for the async aggregation path only (ADR-0011): a failed
+# after-commit publish means an event is persisted but never
+# aggregated. In sync mode the counter stays at zero and the alert
+# never fires. Worker lag (ingested vs applied) is a Grafana
+# comparison, not an alert: the applied counter is zero by design in
+# sync mode, so a lag alert would fire constantly on the default run.
+groups:
+  - name: meterflow-aggregation
+    rules:
+      - alert: MeterflowAggregationPublishFailed
+        expr: increase(meterflow_aggregation_publish_failed_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "meterflow async aggregation publish failed"
+          description: >-
+            An accepted usage event was persisted but its after-commit
+            publish to usage-events failed, so the aggregation worker
+            will never see it. Check the reconciliation query
+            (scripts/reconcile.sql) for raw events with no aggregate
+            and replay from the raw events. See ADR-0011.
+
+  - name: meterflow-reliability
+    rules:
+      - alert: MeterflowAppDown
+        expr: up{job="meterflow"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "meterflow app is down"
+          description: "The app has not responded to Prometheus scrapes for 1 minute."
+          runbook: "docs/runbooks/incident.md"
+
+      - alert: MeterflowDlqReceiving
+        expr: increase(meterflow_dlq_recorded_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Events are landing on the durable DLQ"
+          description: "At least one usage event was DLQ'd in the last 15 minutes. List them with GET /api/v1/dlq and replay after fixing the cause."
+          runbook: "docs/runbooks/dlq-replay.md"
+
+      - alert: MeterflowErrorRateHigh
+        expr: |
+          sum(rate(http_server_requests_seconds_count{job="meterflow",status=~"5.."}[5m]))
+          / sum(rate(http_server_requests_seconds_count{job="meterflow"}[5m])) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP 5xx error rate above 1%"
+          description: "More than 1% of requests failed with 5xx over 5 minutes."
+          runbook: "docs/runbooks/incident.md"
+
+      - alert: MeterflowP99High
+        expr: |
+          histogram_quantile(0.99, rate(http_server_requests_seconds_bucket{job="meterflow"}[5m])) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP p99 latency above the 500 ms target"
+          description: "p99 latency has exceeded the 500 ms design target for 10 minutes. Targets only — see load-tests/RESULTS.md."
+          runbook: "docs/scalability.md"
+
+      - alert: MeterflowRateLimitedHigh
+        expr: increase(meterflow_events_rate_limited_total[5m]) > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sustained rate limiting on ingest"
+          description: "More than 100 requests were rate-limited in 5 minutes. Either a client is misbehaving or the per-minute limit needs raising — check the token-bucket limit, not the code."
+          runbook: "docs/runbooks/incident.md"

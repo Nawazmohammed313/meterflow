@@ -1,0 +1,57 @@
+# Build output
+target/
+*.class
+*.jar
+*.war
+
+# Maven
+.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+*.iws
+*.ipr
+.eclipse/
+.settings/
+.project
+.classpath
+.vscode/
+*.code-workspace
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs / local runtime
+*.log
+logs/
+# Environment files — every .env variant is ignored except the templates.
+.env
+.env.*
+*.env
+!.env.example
+!.env.local.example
+!frontend/.env.example
+!frontend/.env.local.example
+
+# Docker / local data volumes (never commit real data)
+data/
+postgres-data/
+kafka-data/
+redis-data/
+clickhouse-data/
+
+# Test / coverage
+*.exec
+jacoco.exec
+
+# Node / Next.js (frontend/)
+node_modules/
+.next/
+frontend/.env.local
+frontend/.env*.local
+
+# SonarQube scanner working files (local `sonar:sonar` / sonar-scanner runs)
+.scannerwork/
+.sonar/

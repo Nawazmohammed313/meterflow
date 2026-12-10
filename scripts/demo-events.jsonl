@@ -1,0 +1,12 @@
+{"transaction_id": "txn-demo-0001", "subject": "customer-acme", "type": "api_calls", "value": 42, "occurred_at": "2026-12-09T18:00:00Z", "properties": {"endpoint": "/v1/search", "region": "us-east-1"}}
+{"transaction_id": "txn-demo-0002", "subject": "customer-acme", "type": "api_calls", "value": 18, "occurred_at": "2026-12-09T18:05:00Z", "properties": {"endpoint": "/v1/search", "region": "us-east-1"}}
+{"transaction_id": "txn-demo-0003", "subject": "customer-acme", "type": "tokens_used", "value": 1500, "occurred_at": "2026-12-09T18:10:00Z", "properties": {"model": "demo-model-small"}}
+{"transaction_id": "txn-demo-0004", "subject": "customer-globex", "type": "api_calls", "value": 7, "occurred_at": "2026-12-09T18:12:00Z", "properties": {"endpoint": "/v1/embed", "region": "eu-west-1"}}
+{"transaction_id": "txn-demo-0005", "subject": "customer-globex", "type": "active_seats", "value": 12, "occurred_at": "2026-12-09T18:15:00Z", "properties": {}}
+{"transaction_id": "txn-demo-0006", "subject": "customer-acme", "type": "api_calls", "value": 120, "occurred_at": "2026-12-09T19:00:00Z", "properties": {"endpoint": "/v1/search", "region": "us-east-1"}}
+{"transaction_id": "txn-demo-0007", "subject": "customer-initech", "type": "tokens_used", "value": 9800, "occurred_at": "2026-12-09T19:20:00Z", "properties": {"model": "demo-model-small"}}
+{"transaction_id": "txn-demo-0008", "subject": "customer-initech", "type": "api_calls", "value": 3, "occurred_at": "2026-12-09T19:25:00Z", "properties": {"endpoint": "/v1/status", "region": "us-west-2"}}
+{"transaction_id": "txn-demo-0009", "subject": "customer-acme", "type": "active_seats", "value": 25, "occurred_at": "2026-12-09T19:30:00Z", "properties": {}}
+{"transaction_id": "txn-demo-0010", "subject": "customer-globex", "type": "tokens_used", "value": 450, "occurred_at": "2026-12-09T20:00:00Z", "properties": {"model": "demo-model-small"}}
+{"transaction_id": "txn-demo-0011", "subject": "customer-acme", "type": "api_calls", "value": 55, "occurred_at": "2026-12-10T09:00:00Z", "properties": {"endpoint": "/v1/search", "region": "us-east-1"}}
+{"transaction_id": "txn-demo-0012", "subject": "customer-acme", "type": "api_calls", "value": 9, "occurred_at": "2026-12-10T09:05:00Z", "properties": {"endpoint": "/v1/embed", "region": "us-east-1"}}

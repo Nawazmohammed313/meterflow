@@ -1,0 +1,80 @@
+# meterflow — scaling: HPA + PodDisruptionBudgets (ADR-0012).
+# Additive: the Deployments live in manifests.yaml (app + aggregation worker).
+# HPA scales on CPU/memory only; scaling on Kafka consumer lag needs a
+# Prometheus adapter for custom metrics — a documented next step in
+# docs/scalability.md. Note the partition math: usage-events has 3
+# partitions and the listener concurrency is 3, so adding app replicas
+# adds REST ingest capacity, not consumer parallelism.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: meterflow-app
+  namespace: meterflow
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: meterflow-app
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: meterflow-aggregation-worker
+  namespace: meterflow
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: meterflow-aggregation-worker
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: meterflow-app
+  namespace: meterflow
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: meterflow-app
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: meterflow-aggregation-worker
+  namespace: meterflow
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: meterflow-aggregation-worker

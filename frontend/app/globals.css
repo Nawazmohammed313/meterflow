@@ -1,0 +1,61 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Responsive baseline for this dashboard.
+ *
+ * These rules sit outside any @layer on purpose: unlayered author CSS
+ * wins over Tailwind's layered utilities in the cascade, so the mobile
+ * form rules below reliably override `text-sm` / `py-1.5` on phones.
+ * Layout itself stays in Tailwind classes (fluid grids, flex-wrap,
+ * stacked cards, `overflow-x-auto` tables); this file only carries the
+ * two things Tailwind classes cannot express cleanly per element.
+ */
+html,
+body {
+  /* Page-level horizontal-scroll guard. Wide content (tables, long
+     ids) scrolls inside its own card via `overflow-x-auto` instead of
+     pushing the whole page wider than the viewport. */
+  overflow-x: hidden;
+  overflow-x: clip;
+}
+
+@media (max-width: 767px) {
+  /* 44px minimum touch targets for every button and form control. */
+  button,
+  input,
+  select,
+  textarea {
+    min-height: 44px;
+  }
+
+  /* 16px form text stops iOS Safari auto-zooming on focus. */
+  input,
+  select,
+  textarea {
+    font-size: 1rem;
+  }
+}
+
+/*
+ * Dark premium theme, following the Figma Creative Edition
+ * ("Portfolio Dashboards — Creative Edition", fileKey
+ * FBEvMPzevFP2onNqQLT1qz): dark navy surfaces, light text, gradient
+ * hero. Styling follows the Figma design; it does not claim
+ * pixel-perfect parity with the frames.
+ */
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background-color: #020617; /* slate-950 */
+  color: #f1f5f9; /* slate-100 */
+}
+
+/* Gradient hero band, as in the meterflow Creative Edition frame
+   (purple → magenta → pink). */
+.hero-gradient {
+  background-image: linear-gradient(120deg, #7c3aed 0%, #c026d3 55%, #db2777 100%);
+}

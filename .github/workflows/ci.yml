@@ -1,0 +1,176 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Blocks merges that introduce a dependency with a known vulnerability.
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+
+  # The committed OpenAPI spec (docs/openapi.yaml) is hand-maintained,
+  # so CI checks two things: it is a valid OpenAPI 3 document, and it
+  # still matches the code — scripts/check-openapi.py compares the
+  # (method, path) set in the spec against the @RestController classes.
+  # /actuator/health is documented in the spec but has no controller,
+  # hence --allow-extra.
+  openapi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate OpenAPI spec and check it matches the code
+        run: |
+          pip install pyyaml openapi-spec-validator
+          python -m openapi_spec_validator docs/openapi.yaml
+          python3 scripts/check-openapi.py --spec docs/openapi.yaml \
+            --java-roots src/main/java --allow-extra GET /actuator/health
+
+  build:
+    name: Build and test (Java 21)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: temurin
+          cache: maven
+
+      - name: Build and run unit tests
+        # *IT classes are excluded by Surefire's defaults, so no Docker is
+        # needed here; integration tests run in the `integration` job.
+        run: ./mvnw -B -ntp verify
+
+      # JaCoCo writes the report to target/site/jacoco/ on every verify.
+      # Upload it on every run (not only on failure) so the coverage
+      # baseline is visible while the suite is green; no gate is set
+      # yet (see README, Quality section).
+      - name: Upload coverage report (JaCoCo)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jacoco-report
+          path: target/site/jacoco/
+          if-no-files-found: warn
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/
+
+  frontend:
+    name: Frontend (Next.js 14)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install, lint, format check, typecheck, test, build
+        run: |
+          cd frontend
+          npm ci
+          npm run lint
+          npm run format:check
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Vulnerability scan (npm audit)
+        run: |
+          cd frontend
+          npm audit --audit-level=high
+
+  # Integration tests need real Postgres + Kafka via Testcontainers.
+  # They live in *IT classes, so a plain `mvn test` / `mvn verify` stays
+  # fast and does not require Docker on a contributor's laptop; the
+  # `integration` Maven profile binds Failsafe to run them.
+  integration:
+    name: Integration tests (Testcontainers)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: temurin
+          cache: maven
+
+      - name: Run integration tests
+        run: ./mvnw -B -ntp verify -Pintegration
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failsafe-reports
+          path: target/failsafe-reports/
+
+  # Static analysis (SonarCloud) + quality gate - see docs/SONAR.md.
+  # Runs the build + tests + JaCoCo coverage first (the scan needs the
+  # JaCoCo XML reports), then one repo-wide scan (Java + TypeScript) from
+  # sonar-project.properties. The scan waits for the quality gate
+  # (sonar.qualitygate.wait=true) and fails this job when the gate is
+  # red, so a PR cannot merge with new bugs, new vulnerabilities, new
+  # code smells above the default threshold, or uncovered new code.
+  # One-time setup (2 min): create the SonarCloud project with key
+  # Nawazmohammed313_meterflow in organization nawazmohammed313, then add its token
+  # as the SONAR_TOKEN repo secret. Until then this job is skipped
+  # gracefully (job-level `if:` on SONAR_TOKEN) - it does not fail
+  # the build or the PR. Once the token is set, the gate fails
+  # this job when red.
+  sonar:
+    name: SonarCloud analysis + quality gate
+    # Skip gracefully until SONAR_TOKEN is set and the first scan
+    # passes green; once set, the gate fails this job when red.
+    if: ${{ secrets.SONAR_TOKEN != '' }}
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: SonarCloud token is configured
+        run: echo "SONAR_TOKEN is set; SonarCloud scan will run and the quality gate will fail this job if red."
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: temurin
+          cache: maven
+      - name: Build, test, coverage (JaCoCo XML for Sonar)
+        run: ./mvnw -B -ntp verify
+      - name: SonarCloud scan (fails the job when the quality gate is red)
+        uses: SonarSource/sonarcloud-github-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.qualitygate.wait=true
