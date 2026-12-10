@@ -187,7 +187,7 @@ public class SecurityConfig {
                 h.httpStrictTransportSecurity(
                     hsts -> hsts.maxAgeInSeconds(31536000).includeSubDomains(true));
               } else {
-                h.httpStrictTransportSecurity(AbstractHttpConfigurer::disable);
+                h.httpStrictTransportSecurity(hsts -> hsts.disable());
               }
             })
         .exceptionHandling(
