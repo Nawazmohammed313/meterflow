@@ -23,9 +23,9 @@ export default function IngestPage() {
   const [result, setResult] = useState<IngestionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  // Role-based UI: ingest needs OWNER, ADMIN or MEMBER. The API
-  // enforces it too (403) — the button is hidden from roles that
-  // cannot use it, not instead of the check.
+  // TEMPORARY PUBLIC DEMO (sign-in removed 2026-12-10; auth to be re-added later):
+  // Role-based UI is off — canRunOperations() treats a visitor with no token
+  // as a demo operator, so the ingest button is always shown for now.
   const [canIngest, setCanIngest] = useState(false);
   useEffect(() => {
     setCanIngest(canRunOperations());

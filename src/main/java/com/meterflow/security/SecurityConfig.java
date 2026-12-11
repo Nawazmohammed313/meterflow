@@ -57,7 +57,10 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
  * controllers for authorisation.
  */
 @Configuration
-@EnableMethodSecurity
+// TEMPORARY PUBLIC DEMO (sign-in removed 2026-12-10; auth to be re-added later):
+// Method security is disabled so the @PreAuthorize annotations on the /api/v1
+// controllers no longer block anonymous calls. Kept commented, not deleted.
+// @EnableMethodSecurity
 @EnableConfigurationProperties(AuthProperties.class)
 public class SecurityConfig {
 
@@ -209,10 +212,11 @@ public class SecurityConfig {
                         "/auth/demo/refresh",
                         "/auth/demo/mfa/challenge",
                         "/auth/demo/accept-invitation",
-                        "/auth/oidc/config")
+                        "/auth/oidc/config",
+                // TEMPORARY PUBLIC DEMO: /api/v1/** is public (auth to be re-added later).
+                "/api/v1/**")
                     .permitAll()
                     .requestMatchers(
-                        "/api/v1/**",
                         "/auth/sessions",
                         "/auth/logout",
                         "/auth/logout-all",
@@ -221,10 +225,13 @@ public class SecurityConfig {
                         "/auth/api-keys/**")
                     .authenticated()
                     .anyRequest()
-                    .denyAll())
-        .oauth2ResourceServer(
-            oauth ->
-                oauth.jwt(jwt -> jwt.decoder(jwtDecoder).jwtAuthenticationConverter(converter)));
+                    .denyAll());
+        // TEMPORARY PUBLIC DEMO: JWT resource-server requirement disabled
+        // (sign-in removed 2026-12-10; auth to be re-added later). Anonymous
+        // requests pass through; a token, if present, is simply not verified.
+        // .oauth2ResourceServer(
+//             oauth ->
+//                 oauth.jwt(jwt -> jwt.decoder(jwtDecoder).jwtAuthenticationConverter(converter)));
     return http.build();
   }
 

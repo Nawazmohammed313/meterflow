@@ -16,7 +16,7 @@ export const RATE_LIMIT_PER_MINUTE = 600;
  * API key handling. The `X-Api-Key` header is a *scoped ingestion
  * credential* (hashed at rest, revocable, per-key rate limit —
  * manage keys at `/api-keys`), sent alongside the JWT Bearer token.
- * It is not a substitute for login: ingest needs a JWT too. The key
+ * TEMPORARY PUBLIC DEMO (2026-12-10): sign-in is removed for now, so ingest currently works without a JWT; the key is optional. The key
  * is kept in sessionStorage — never in a committed file — and can
  * also be supplied via NEXT_PUBLIC_METERFLOW_API_KEY.
  */
@@ -85,19 +85,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   };
   let res = await doFetch();
   // Expired access token: rotate the refresh token once and retry.
-  // If that fails, the session is over — clear it and go to /login.
+  // (TEMPORARY PUBLIC DEMO: if the refresh fails, the 401 just surfaces as an
+  // error below — the user is NOT sent to /login. Auth to be re-added later.)
   if (res.status === 401 && getRefreshToken()) {
     const refreshed = await refreshTokens();
     if (refreshed) {
       res = await doFetch();
     }
   }
-  if (res.status === 401 && typeof window !== "undefined") {
-    clearTokens();
-    if (!window.location.pathname.startsWith("/login")) {
-      window.location.href = "/login";
-    }
-  }
+  // TEMPORARY PUBLIC DEMO (sign-in removed 2026-12-10; auth to be re-added later):
+  // A 401 no longer clears the session or sends the user to /login -- the API is
+  // public for now, so a 401 just surfaces as an error below.
+  // if (res.status === 401 && typeof window !== "undefined") {
+  //   clearTokens();
+  //   if (!window.location.pathname.startsWith("/login")) {
+  //     window.location.href = "/login";
+  //   }
+  // }
   if (!res.ok) {
     const retryAfter = res.headers.get("Retry-After");
     throw new ApiError(path, res.status, retryAfter ? Number(retryAfter) : null);

@@ -114,6 +114,9 @@ export function canWrite(): boolean {
 }
 
 export function canRunOperations(): boolean {
+  // TEMPORARY PUBLIC DEMO (sign-in removed 2026-12-10; auth to be re-added later):
+  // No token means a demo operator -- ingest and other operations are allowed.
+  if (!getToken()) return true;
   return canRunOperationsRoles(getRoles());
 }
 

@@ -9,7 +9,6 @@ const LINKS = [
   { href: "/entitlements", label: "Entitlements & credits" },
   { href: "/ingest", label: "Ingest event" },
   { href: "/api-keys", label: "API keys" },
-  { href: "/login", label: "Sign in" },
 ];
 
 /**

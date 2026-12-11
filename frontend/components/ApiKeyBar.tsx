@@ -56,14 +56,8 @@ export default function ApiKeyBar() {
         ) : (
           <>
             <span className="text-xs text-blue-100">
-              Not signed in — the API needs a Bearer token (demo issuer, local only).
+            Public demo — no sign-in required.
             </span>
-            <Link
-              href="/login"
-              className="rounded-md bg-blue-600 px-2 py-1 text-xs font-medium text-white hover:bg-blue-700"
-            >
-              Sign in
-            </Link>
           </>
         )}
         <label htmlFor="api-key" className="text-xs font-medium text-blue-100">
@@ -103,7 +97,7 @@ export default function ApiKeyBar() {
         <span className="text-xs text-blue-200">
           {saved
             ? "Key saved in this tab only (sessionStorage)."
-            : "No key saved — ingest uses the JWT subject as its rate-limit bucket."}
+            : "No key saved — ingest is rate-limited as an anonymous demo operator."}
         </span>
       </div>
     </div>
