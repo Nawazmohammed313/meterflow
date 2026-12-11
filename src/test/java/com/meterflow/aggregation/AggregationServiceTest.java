@@ -13,7 +13,7 @@ import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
-/** Aggregation windows: an event lands in exactly one hour and one day. */
+/** Aggregation windows: an event lands in exactly one 5-minute, one hour, and one day. */
 class AggregationServiceTest {
 
   @Test
@@ -34,7 +34,7 @@ class AggregationServiceTest {
 
     ArgumentCaptor<String> windowCaptor = ArgumentCaptor.forClass(String.class);
     ArgumentCaptor<Instant> startCaptor = ArgumentCaptor.forClass(Instant.class);
-    verify(repo, org.mockito.Mockito.times(2))
+    verify(repo, org.mockito.Mockito.times(3))
         .upsert(
             org.mockito.ArgumentMatchers.eq("customer-acme"),
             org.mockito.ArgumentMatchers.eq("api_calls"),
@@ -43,9 +43,13 @@ class AggregationServiceTest {
             org.mockito.ArgumentMatchers.any(),
             org.mockito.ArgumentMatchers.eq(new BigDecimal("42")));
 
-    assertThat(windowCaptor.getAllValues()).containsExactlyInAnyOrder("HOURLY", "DAILY");
+    assertThat(windowCaptor.getAllValues())
+        .containsExactlyInAnyOrder("FIVE_MINUTE", "HOURLY", "DAILY");
     assertThat(startCaptor.getAllValues())
-        .contains(Instant.parse("2026-12-09T18:00:00Z"), Instant.parse("2026-12-09T00:00:00Z"));
+        .contains(
+            Instant.parse("2026-12-09T18:20:00Z"),
+            Instant.parse("2026-12-09T18:00:00Z"),
+            Instant.parse("2026-12-09T00:00:00Z"));
   }
 
   @Test

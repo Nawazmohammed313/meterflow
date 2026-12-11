@@ -5,6 +5,49 @@ project; versions are `0.x` until a first tagged release.
 
 ## [Unreleased]
 
+### Public demo: sign-in removed (2026-12-11)
+
+- Merged the live demo state from GitHub HEAD (aa200ac): sign-in is removed for now, auth to be re-added later. `/api/v1/**` is public, `@EnableMethodSecurity` is commented out, the JWT resource server is commented out, and the frontend no longer redirects to `/login` (no-token visitors are demo operators). Auth code is disabled, not deleted. Applies to the new reconciliation and fast-path endpoints as well. The `/api-keys` page still requires auth server-side (accepted exception, as on the live demo).
+
+### Stripe-modelled usage-based billing (2026-12-10)
+
+Modelled on Stripe's published usage-based-billing architecture
+("How we built it: Usage-based billing", 2025-01-28) and Stripe's
+Ledger post — original code only, no Stripe code, SDK, keys, or
+affiliation. See `docs/real-world-model.md` and ADR-0014–0017.
+
+- Fast path / slow path (ADR-0015): in-memory 30-second tumbling
+  windows (`stream/FastPathWindowStore`, read at
+  `GET /api/v1/usage/fast/{subject}`, never billed from) and a
+  durable 5-minute `FIVE_MINUTE` Postgres window alongside
+  HOURLY/DAILY (`AggregationService`).
+- Pricing as a stream (ADR-0016): `pricing/PricingService` holds
+  versioned price changes (integer milli-cents/unit); overage is
+  rated at the event's `occurred_at` in whole cents, falling back to
+  the entitlement's stored price when the stream has none.
+- Reconciliation by pre-ingestion timestamp (ADR-0017): `ingested_at`
+  stamped once at the edge (Flyway V4), carried across Kafka in the
+  `x-meterflow-ingested-at` header, compared by
+  `GET /api/v1/reconciliation` (raw events vs slow path vs fast
+  path) and `scripts/reconcile.sql` queries 5–6.
+- Hash-chained credit ledger (ADR-0017): `previous_hash` /
+  `entry_hash` SHA-256 chain on every new ledger row (Flyway V5),
+  verified by `GET /api/v1/reconciliation/ledger/{subject}`.
+- Idempotency keys up to 255 chars (Flyway V6), Stripe's limit.
+- Fixed a latent compile error in `EventIngestionService`: the
+  6-arg constructor delegated with a `boolean` where the other
+  constructor expects a `String` aggregation mode.
+- Fixed `scripts/demo.sh`: the seeded demo API key is scoped to
+  `customer-acme` only, so the `customer-globex` demo events now go
+  without the key (it is optional) instead of 403ing; the script
+  also demos the 5-minute window, reconciliation, and ledger-chain
+  endpoints.
+- Docs: `docs/architecture.md` rewritten around the fast/slow path,
+  `docs/real-world-model.md` added (exact Stripe sources),
+  `docs/data-model.md` and `docs/event-contracts.md` updated
+  (V4–V6, FIVE_MINUTE, 255-char keys), OpenAPI spec extended with
+  the three new endpoints (check-openapi still passes).
+
 ### Quality pass — exceptional-engineer bar (2026-12-10)
 
 - Fixed `docker-compose.yml`: the `dashboard` service was indented

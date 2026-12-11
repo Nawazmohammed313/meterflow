@@ -49,8 +49,20 @@ public class CreditLedgerEntry {
   private EntryType type;
 
   /** The usage event (transaction_id) that caused this entry, if any. */
-  @Column(name = "reference_transaction_id", length = 128)
+  @Column(name = "reference_transaction_id", length = 255)
   private String referenceTransactionId;
+
+  /**
+   * Hash chain (Flyway V5, see {@code LedgerHashChain}): {@code entryHash} is the SHA-256 of this
+   * entry's fields plus {@code previousHash}; {@code previousHash} is the previous entry's {@code
+   * entryHash} for the same (subject, metric), or {@code GENESIS} for the first chained entry.
+   * Rows written before the chain existed have null hashes and are skipped by verification.
+   */
+  @Column(name = "previous_hash", length = 64)
+  private String previousHash;
+
+  @Column(name = "entry_hash", length = 64)
+  private String entryHash;
 
   @Column(name = "created_at", nullable = false)
   private Instant createdAt = Instant.now();
@@ -64,12 +76,26 @@ public class CreditLedgerEntry {
       BigDecimal balanceAfter,
       EntryType type,
       String referenceTransactionId) {
+    this(subject, metricName, amount, balanceAfter, type, referenceTransactionId, null, null);
+  }
+
+  public CreditLedgerEntry(
+      String subject,
+      String metricName,
+      BigDecimal amount,
+      BigDecimal balanceAfter,
+      EntryType type,
+      String referenceTransactionId,
+      String previousHash,
+      String entryHash) {
     this.subject = subject;
     this.metricName = metricName;
     this.amount = amount;
     this.balanceAfter = balanceAfter;
     this.type = type;
     this.referenceTransactionId = referenceTransactionId;
+    this.previousHash = previousHash;
+    this.entryHash = entryHash;
   }
 
   public enum EntryType {
@@ -106,7 +132,27 @@ public class CreditLedgerEntry {
     return referenceTransactionId;
   }
 
+  public String getPreviousHash() {
+    return previousHash;
+  }
+
+  public void setPreviousHash(String previousHash) {
+    this.previousHash = previousHash;
+  }
+
+  public String getEntryHash() {
+    return entryHash;
+  }
+
+  public void setEntryHash(String entryHash) {
+    this.entryHash = entryHash;
+  }
+
   public Instant getCreatedAt() {
     return createdAt;
+  }
+
+  public void setCreatedAt(Instant createdAt) {
+    this.createdAt = createdAt;
   }
 }

@@ -30,7 +30,7 @@ public class DlqEvent {
   @GeneratedValue(strategy = GenerationType.IDENTITY)
   private Long id;
 
-  @Column(name = "transaction_id", nullable = false, length = 128)
+  @Column(name = "transaction_id", nullable = false, length = 255)
   private String transactionId;
 
   @Column(nullable = false, length = 128)

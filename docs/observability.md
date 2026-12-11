@@ -24,7 +24,8 @@ Decisions: ADR-0012. Alerts: `docs/alerts.md`. Dashboards:
   the Kafka consumer restores it into MDC from the record headers.
 - **Metrics:** `MeterflowMetrics` — ingestion by outcome
   (accepted/duplicate/failed/rate-limited), DLQ recorded/replayed,
-  cache hits/misses. Counters are by outcome, never by subject —
+  cache hits/misses, fast-path events/windows closed, reconciliation
+  runs/mismatches. Counters are by outcome, never by subject —
   subjects are high-cardinality and must never be a label.
 - **Distributed tracing:** micrometer-tracing-bridge-otel + OTLP
   exporter; Jaeger all-in-one in `docker-compose.yml`. Sampling 1.0
@@ -55,3 +56,6 @@ Decisions: ADR-0012. Alerts: `docs/alerts.md`. Dashboards:
 | `meterflow_events_rate_limited_total` | Prometheus | Rate-limit pressure (a correct outcome, not an error) |
 | Kafka consumer lag | `kafka-consumer-groups.sh` | Ingestion backlog |
 | Aggregates vs raw events | `scripts/reconcile.sql` | The correctness check after any incident |
+| `meterflow_fast_path_events_total` | Prometheus | Fast-path feed — should track ingest |
+| `meterflow_reconciliation_mismatches_total` | Prometheus | Slow path disagreeing with raw events — alert on any increase |
+| `meterflow_aggregation_async_total{outcome="applied"}` vs `meterflow_events_ingested_total` | Prometheus | Async worker lag (ADR-0011) |

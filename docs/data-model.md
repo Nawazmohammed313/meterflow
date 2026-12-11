@@ -1,6 +1,6 @@
 # meterflow — data model
 
-Source: Flyway migrations `src/main/resources/db/migration/` (V1–V3).
+Source: Flyway migrations `src/main/resources/db/migration/` (V1–V6).
 The schema is the contract: where the docs and the SQL disagree, the SQL
 wins and the docs are wrong — fix the docs. The entity classes in
 `src/main/java/com/meterflow/model/` mirror these tables.
@@ -32,12 +32,13 @@ must be re-derivable from this table.
 | Column | Type | Notes |
 | --- | --- | --- |
 | `id` | BIGINT identity PK | |
-| `transaction_id` | VARCHAR(128) | Client idempotency key |
+| `transaction_id` | VARCHAR(255) | Client idempotency key (≤ 255 chars, Stripe's limit; V6) |
 | `subject` | VARCHAR(128) | Who the usage belongs to |
 | `type` | VARCHAR(128) | Billable metric name |
 | `value` | NUMERIC(19,4) | `>= 0` (validated in the API) |
 | `occurred_at` | TIMESTAMPTZ | When the usage happened (client clock) |
 | `received_at` | TIMESTAMPTZ, default now() | When meterflow saw it |
+| `ingested_at` | TIMESTAMPTZ, default now() | Pre-ingestion edge stamp (V4): captured once before validation, before the fast/slow paths split; what the two paths reconcile on (ADR-0017) |
 | `source` | VARCHAR(16), default `REST` | `REST` or `KAFKA` |
 | `properties_json` | TEXT | Free-form event attributes |
 
@@ -46,7 +47,8 @@ the idempotency guarantee — not Redis. Redis is a fast-path cache;
 a cache flush can never re-enable double-counting (ADR-0002).
 
 Indexes: `(subject, occurred_at)`, `(type, occurred_at)`,
-`(subject, type, occurred_at)` (V3), `(received_at)` (V3, retention scans).
+`(subject, type, occurred_at)` (V3), `(received_at)` (V3, retention scans),
+`(subject, ingested_at)` (V4, reconciliation scans).
 
 ### `aggregated_usage` — the billing read model
 Windowed aggregates. Upserted, never appended: one row per
@@ -55,7 +57,7 @@ Windowed aggregates. Upserted, never appended: one row per
 | Column | Type | Notes |
 | --- | --- | --- |
 | `subject`, `metric_name` | VARCHAR(128) | |
-| `window_type` | VARCHAR(16) | `HOURLY`, `DAILY` |
+| `window_type` | VARCHAR(16) | `FIVE_MINUTE` (durable slow path, ADR-0015), `HOURLY`, `DAILY` |
 | `window_start`, `window_end` | TIMESTAMPTZ | Half-open window `[start, end)` |
 | `sum_value` | NUMERIC(19,4) | Running sum for the window |
 | `event_count` | BIGINT | Events folded into the window |
@@ -93,7 +95,9 @@ inserts the `TOP_UP` row for `customer-acme` ($50.00) so the invariant
 | `amount` | NUMERIC(19,4) | Negative = debit (usage consumed) |
 | `balance_after` | NUMERIC(19,4) | Balance after this movement |
 | `type` | VARCHAR(32) | `TOP_UP`, `DEBIT`, `OVERAGE_EXCEEDED` |
-| `reference_transaction_id` | VARCHAR(128), nullable | Links a debit to its event |
+| `reference_transaction_id` | VARCHAR(255), nullable | Links a debit to its event |
+| `previous_hash` | VARCHAR(64), nullable | Previous row's `entry_hash` for this (subject, metric), or `GENESIS` (V5, ADR-0017) |
+| `entry_hash` | VARCHAR(64), nullable | SHA-256 of this row's fields + `previous_hash` (V5). Null for rows written before the chain existed |
 | `created_at` | TIMESTAMPTZ | |
 
 Index: `(subject, created_at)` and `(subject, metric_name, created_at)` (V3).
@@ -102,7 +106,7 @@ Index: `(subject, created_at)` and `(subject, metric_name, created_at)` (V3).
 Dedup marker for the async aggregation worker (ADR-0011): one row
 per `transaction_id` the worker has applied, written in the same
 transaction as the aggregation upserts, so a Kafka redelivery
-applies nothing. `transaction_id` is the PK.
+applies nothing. `transaction_id` is the PK (VARCHAR(255) since V6).
 
 ### `dlq_events` (V3)
 Durable dead-letter queue. Kafka's `usage-events-dlq` topic is the
@@ -113,7 +117,7 @@ is an audit trail. `status` is `PENDING` or `REPLAYED`.
 | Column | Type | Notes |
 | --- | --- | --- |
 | `id` | BIGINT identity PK | |
-| `transaction_id`, `subject` | VARCHAR(128) | Identity of the failed event |
+| `transaction_id`, `subject` | VARCHAR(255) | Identity of the failed event |
 | `payload_json` | TEXT | Original event payload |
 | `error_message` | TEXT, nullable | Why it failed |
 | `source_topic` | VARCHAR(128) | Topic it came from |
@@ -131,6 +135,10 @@ Indexes: `(status, created_at)`, `(transaction_id, subject)`.
 3. **Credits reconcile:** `entitlements.credit_balance =
    SUM(credit_ledger.amount)` per (subject, metric).
 4. **Ledger is append-only:** no update/delete path exists in the app.
+5. **Ledger is hash-chained:** every row written since V5 commits to
+   the previous row for its (subject, metric); verification
+   (`GET /api/v1/reconciliation/ledger/{subject}`) reports the first
+   break instead of hiding it.
 
 ## What is deliberately not here
 

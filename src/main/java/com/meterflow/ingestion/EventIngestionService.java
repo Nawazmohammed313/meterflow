@@ -8,9 +8,14 @@ import com.meterflow.entitlement.EntitlementService;
 import com.meterflow.metrics.MeterflowMetrics;
 import com.meterflow.model.UsageEvent;
 import com.meterflow.repository.UsageEventRepository;
+import com.meterflow.stream.EdgeEventEnvelope;
+import com.meterflow.stream.FastPathWindowStore;
 import io.micrometer.core.instrument.Timer;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,27 +29,33 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
- * The single ingestion path used by both REST and Kafka.
+ * The single ingestion path used by both REST and Kafka — the edge of the durable path.
  *
  * <p>Flow per event, inside one transaction:
  *
  * <ol>
+ *   <li>Edge stamp: {@code ingested_at} is captured once, before validation, before the fast path
+ *       and the slow path split (see {@link EdgeEventEnvelope}). Both paths carry the same stamp,
+ *       which is what makes them reconcilable.
  *   <li>Fast-path dedup: Redis {@code SETNX} on {@code idem:{subject}:{transaction_id}}. A hit
  *       returns DUPLICATE without touching Postgres.
  *   <li>Persist the raw event. The {@code (transaction_id, subject)} unique constraint is the real
  *       guarantee: if two concurrent requests race past Redis, exactly one insert succeeds and the
  *       other gets a {@link DataIntegrityViolationException}, which we translate to DUPLICATE —
  *       never an error to the caller.
- *   <li>Update hourly + daily aggregates incrementally.
+ *   <li>Feed the in-memory fast path (30-second tumbling windows) with the persisted event — the
+ *       near-real-time view. The fast path is never the record: it is evicted, never persisted.
+ *   <li>Update 5-minute + hourly + daily aggregates incrementally (slow path), or, in async mode,
+ *       publish the envelope to {@code usage-events} after commit for the worker.
  *   <li>Apply the entitlement / prepaid-credit check for the event.
  * </ol>
  *
- * <p>Redis is a cache, not the source of truth: if it is flushed, step 2 still dedups correctly
- * (just slower). If the process crashes after step 2 but before the Redis write, the next retry
- * hits step 2 and is still a DUPLICATE. That ordering — Postgres first, Redis second — is what
+ * <p>Redis is a cache, not the source of truth: if it is flushed, step 3 still dedups correctly
+ * (just slower). If the process crashes after step 3 but before the Redis write, the next retry
+ * hits step 3 and is still a DUPLICATE. That ordering — Postgres first, Redis second — is what
  * makes retry-after-crash safe. See ADR-0002.
  *
- * <p>Aggregation mode (ADR-0011): in {@code sync} mode (default) steps 3–4 run inline in this
+ * <p>Aggregation mode (ADR-0011): in {@code sync} mode (default) steps 5–6 run inline in this
  * transaction. In {@code async} mode they do not — the event is published to {@code usage-events}
  * after this transaction commits, and the aggregation worker applies them. The publish-after-commit
  * ordering and its residual gap are documented in ADR-0011; the sync behaviour is unchanged.
@@ -64,6 +75,8 @@ public class EventIngestionService {
   private final MeterflowMetrics metrics;
   private final KafkaTemplate<String, UsageEventRequest> kafkaTemplate;
   private final boolean asyncAggregation;
+  /** In-memory fast path; null when constructed by hand in tests that do not need it. */
+  private final FastPathWindowStore fastPath;
 
   public EventIngestionService(
       UsageEventRepository eventRepository,
@@ -80,13 +93,14 @@ public class EventIngestionService {
         objectMapper,
         metrics,
         null,
-        "sync");
+        "sync",
+        null);
   }
 
   /**
-   * Spring's constructor: adds the Kafka publisher and the aggregation mode. Kept separate from the
-   * 6-arg constructor so existing unit tests (which build the service by hand, without Kafka) keep
-   * compiling and keep testing the sync path.
+   * Spring's constructor: adds the Kafka publisher, the aggregation mode, and the fast-path store.
+   * Kept separate from the 6-arg constructor so existing unit tests (which build the service by
+   * hand, without Kafka) keep compiling and keep testing the sync path.
    */
   @Autowired
   public EventIngestionService(
@@ -97,7 +111,8 @@ public class EventIngestionService {
       ObjectMapper objectMapper,
       MeterflowMetrics metrics,
       KafkaTemplate<String, UsageEventRequest> kafkaTemplate,
-      @Value("${meterflow.aggregation.mode:sync}") String aggregationMode) {
+      @Value("${meterflow.aggregation.mode:sync}") String aggregationMode,
+      FastPathWindowStore fastPath) {
     this.eventRepository = eventRepository;
     this.aggregationService = aggregationService;
     this.entitlementService = entitlementService;
@@ -106,12 +121,17 @@ public class EventIngestionService {
     this.metrics = metrics;
     this.kafkaTemplate = kafkaTemplate;
     this.asyncAggregation = "async".equalsIgnoreCase(aggregationMode);
+    this.fastPath = fastPath;
   }
 
   @Transactional
   public IngestionResult ingest(UsageEventRequest request, UsageEvent.IngestionSource source) {
     Timer.Sample sample = metrics.ingestionSample();
     try {
+      // Edge stamp (ADR-0014/0017): captured once, before validation
+      // and before the fast/slow paths split, so both copies of this
+      // event carry the same ingested_at and can be reconciled.
+      Instant ingestedAt = Instant.now();
       // Validate before touching Redis or Postgres: a malformed event
       // must never claim an idempotency key (a later, fixed retry
       // with the same transaction_id would then look like a duplicate).
@@ -144,6 +164,7 @@ public class EventIngestionService {
               request.value(),
               request.occurredAtInstant(),
               source);
+      event.setIngestedAt(ingestedAt);
       event.setPropertiesJson(toJson(request.properties()));
       try {
         eventRepository.save(event);
@@ -153,6 +174,15 @@ public class EventIngestionService {
         metrics.duplicate();
         return IngestionResult.duplicate(
             request.transactionId(), request.subject(), request.type());
+      }
+
+      // Fast path (ADR-0015): fold the persisted event into the
+      // in-memory 30-second windows. Only accepted events are fed —
+      // a duplicate never reaches this line — and the feed happens
+      // after the persist, so the fast path can never show an event
+      // the durable record does not have.
+      if (fastPath != null) {
+        fastPath.add(event);
       }
 
       if (asyncAggregation) {
@@ -201,7 +231,19 @@ public class EventIngestionService {
     Runnable publish =
         () -> {
           try {
-            kafkaTemplate.send(KafkaConfig.USAGE_EVENTS_TOPIC, request.subject(), request);
+            // The edge stamp travels in a record header, not in the
+            // value: the Kafka value stays the plain UsageEventRequest
+            // (external producers are unaffected), and the worker
+            // restores the stamp so its slow-path copy carries the
+            // same ingested_at as the fast-path copy (ADR-0017).
+            ProducerRecord<String, UsageEventRequest> record =
+                new ProducerRecord<>(KafkaConfig.USAGE_EVENTS_TOPIC, request.subject(), request);
+            record
+                .headers()
+                .add(
+                    EdgeEventEnvelope.INGESTED_AT_HEADER,
+                    event.getIngestedAt().toString().getBytes(StandardCharsets.UTF_8));
+            kafkaTemplate.send(record);
           } catch (Exception e) {
             log.error(
                 "Failed to publish {} for async aggregation after commit",

@@ -16,7 +16,7 @@ import java.util.Map;
  * never a row that later breaks aggregation.
  */
 public record UsageEventRequest(
-    @NotBlank @Size(max = 128) String transaction_id,
+    @NotBlank @Size(max = 255) String transaction_id,
     @NotBlank @Size(max = 128) String subject,
     @NotBlank @Size(max = 128) String type,
     @NotNull @DecimalMin(value = "0.0", inclusive = true) BigDecimal value,

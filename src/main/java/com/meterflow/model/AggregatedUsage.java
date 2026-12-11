@@ -82,7 +82,13 @@ public class AggregatedUsage {
 
   public enum WindowType {
     HOURLY,
-    DAILY
+    DAILY,
+    /**
+     * The durable slow-path window (Stripe model: 5-minute window to the transactional ledger).
+     * HOURLY/DAILY remain the billing read-model windows; FIVE_MINUTE is the window
+     * reconciliation compares raw events against.
+     */
+    FIVE_MINUTE
   }
 
   public Long getId() {

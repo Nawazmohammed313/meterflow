@@ -28,6 +28,10 @@ public class MeterflowMetrics {
   private final Counter aggregationApplied;
   private final Counter aggregationDuplicate;
   private final Counter aggregationPublishFailed;
+  private final Counter fastPathEvents;
+  private final Counter fastPathWindowsClosed;
+  private final Counter reconciliationRuns;
+  private final Counter reconciliationMismatches;
   private final Timer ingestionTimer;
   private final Timer aggregationTimer;
 
@@ -94,6 +98,28 @@ public class MeterflowMetrics {
         Counter.builder("meterflow.aggregation.publish_failed")
             .description("After-commit publishes to usage-events that failed (async mode)")
             .register(registry);
+    // Fast path (ADR-0015): in-memory 30-second windows. The counters
+    // are the only durable trace of the fast path — the windows
+    // themselves are evicted and never persisted.
+    this.fastPathEvents =
+        Counter.builder("meterflow.fast_path.events")
+            .description("Events folded into in-memory fast-path windows")
+            .register(registry);
+    this.fastPathWindowsClosed =
+        Counter.builder("meterflow.fast_path.windows_closed")
+            .description("Fast-path windows closed and evicted by the evictor")
+            .register(registry);
+    // Reconciliation (ADR-0017): runs and mismatches, so a dashboard
+    // can alert on a slow path that stops agreeing with raw events.
+    this.reconciliationRuns =
+        Counter.builder("meterflow.reconciliation.runs")
+            .description("Reconciliation windows checked (tag: outcome)")
+            .tag("outcome", "run")
+            .register(registry);
+    this.reconciliationMismatches =
+        Counter.builder("meterflow.reconciliation.mismatches")
+            .description("Reconciliation windows where the slow path disagreed with raw events")
+            .register(registry);
     this.ingestionTimer =
         Timer.builder("meterflow.ingestion.latency")
             .description("Time to ingest one event, end to end")
@@ -118,6 +144,21 @@ public class MeterflowMetrics {
 
   public void aggregationPublishFailed() {
     aggregationPublishFailed.increment();
+  }
+
+  public void fastPathEvent() {
+    fastPathEvents.increment();
+  }
+
+  public void fastPathWindowClosed() {
+    fastPathWindowsClosed.increment();
+  }
+
+  public void reconciliationRun(boolean slowPathMatched) {
+    reconciliationRuns.increment();
+    if (!slowPathMatched) {
+      reconciliationMismatches.increment();
+    }
   }
 
   public void duplicate() {

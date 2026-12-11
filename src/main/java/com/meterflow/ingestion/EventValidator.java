@@ -30,6 +30,9 @@ public final class EventValidator {
   /** Producer clocks may run this far ahead; beyond it, reject. */
   public static final Duration MAX_FUTURE_SKEW = Duration.ofMinutes(5);
 
+  /** Idempotency keys are at most 255 chars (Stripe's Idempotency-Key limit; see ADR-0014). */
+  public static final int MAX_TRANSACTION_ID_LENGTH = 255;
+
   /** Postgres NUMERIC(19,4) for the value column. */
   public static final int MAX_VALUE_SCALE = 4;
 
@@ -45,6 +48,10 @@ public final class EventValidator {
     }
     if (request.transactionId() == null || request.transactionId().isBlank()) {
       throw new IllegalArgumentException("transaction_id must not be blank");
+    }
+    if (request.transactionId().length() > MAX_TRANSACTION_ID_LENGTH) {
+      throw new IllegalArgumentException(
+          "transaction_id must be at most " + MAX_TRANSACTION_ID_LENGTH + " characters");
     }
     if (request.subject() == null || request.subject().isBlank()) {
       throw new IllegalArgumentException("subject must not be blank");

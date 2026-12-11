@@ -190,6 +190,9 @@ public class SecurityConfig {
                 h.httpStrictTransportSecurity(
                     hsts -> hsts.maxAgeInSeconds(31536000).includeSubDomains(true));
               } else {
+                // Method reference AbstractHttpConfigurer::disable does
+                // not compile here (javac cannot infer the generic
+                // receiver for the Customizer); the lambda form does.
                 h.httpStrictTransportSecurity(hsts -> hsts.disable());
               }
             })

@@ -42,8 +42,8 @@ public class UsageEvent {
   @GeneratedValue(strategy = GenerationType.IDENTITY)
   private Long id;
 
-  /** Client-supplied idempotency key. A retry reuses the same value. */
-  @Column(name = "transaction_id", nullable = false, length = 128)
+  /** Client-supplied idempotency key. A retry reuses the same value. Max 255 chars (Stripe's Idempotency-Key limit). */
+  @Column(name = "transaction_id", nullable = false, length = 255)
   private String transactionId;
 
   /** Billable entity, e.g. {@code customer-acme}. */
@@ -63,6 +63,16 @@ public class UsageEvent {
 
   @Column(name = "received_at", nullable = false)
   private Instant receivedAt = Instant.now();
+
+  /**
+   * Pre-ingestion edge stamp (see {@code EdgeEventEnvelope}): the instant the edge first saw this
+   * event, captured once before validation, before the fast path and the slow path split. It is
+   * what the two paths are reconciled on — {@code occurred_at} is the client's clock, {@code
+   * received_at} is the database default at insert time, and neither is shared by both paths.
+   * Persisted (Flyway V4); backfilled from {@code received_at} for pre-V4 rows.
+   */
+  @Column(name = "ingested_at", nullable = false)
+  private Instant ingestedAt = Instant.now();
 
   /** Ingestion path: REST or KAFKA. */
   @Column(nullable = false, length = 16)
@@ -121,6 +131,14 @@ public class UsageEvent {
 
   public Instant getReceivedAt() {
     return receivedAt;
+  }
+
+  public Instant getIngestedAt() {
+    return ingestedAt;
+  }
+
+  public void setIngestedAt(Instant ingestedAt) {
+    this.ingestedAt = ingestedAt;
   }
 
   public IngestionSource getSource() {

@@ -29,7 +29,7 @@ same validation, same service):
 
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `transaction_id` | string, ≤128 | yes | **Idempotency key.** Client-supplied; a retry reuses it. Dedup key is `(transaction_id, subject)`. |
+| `transaction_id` | string, ≤255 | yes | **Idempotency key.** Client-supplied; a retry reuses it. Dedup key is `(transaction_id, subject)`. 255 is Stripe's `Idempotency-Key` limit (ADR-0014). |
 | `subject` | string, ≤128 | yes | Billable entity, e.g. `customer-acme`. Also the Kafka key and the tenancy scope (see `docs/security.md`). |
 | `type` | string, ≤128 | yes | Metric name, e.g. `api_calls`, `tokens_used`, `active_seats`. Must match a `BillableMetric` to be priced; unknown types are still aggregated, never dropped. |
 | `value` | decimal, ≥ 0 | yes | Billable quantity for this event. |
@@ -40,6 +40,24 @@ Validation failures on REST are `400` with the field-level envelope
 from `GlobalExceptionHandler`. On Kafka, a record that throws during
 ingest goes to the DLQ (see `docs/runbooks/dlq-replay.md`).
 
+## Edge envelope — `ingested_at` (ADR-0017)
+
+The ingest payload above is the *value*; the edge adds metadata
+around it. `ingested_at` is stamped once in
+`EventIngestionService.ingest`, before validation, before the fast
+path and the slow path split — it is when the edge first saw the
+event, and it is what the two paths are reconciled on. It is not
+`occurred_at` (the client's clock) and not `received_at` (the
+database default at insert time).
+
+On the async path the stamp travels in the Kafka record header
+`x-meterflow-ingested-at` (ISO-8601); the value stays the plain
+`UsageEventRequest`, so external producers are unaffected, and the
+aggregation worker restores the stamp onto its copy. A record without
+the header (anything not published by this service's ingest path)
+falls back to the worker's receipt time — the event is still
+aggregated; only its stamp is weaker.
+
 ## Ingestion state machine
 
 ```
@@ -47,12 +65,16 @@ ingest goes to the DLQ (see `docs/runbooks/dlq-replay.md`).
                 │  (transaction_id,       │
                 │   subject) unseen       │
                 └───────────┬─────────────┘
-                            │ ingest
+                            │ ingest (stamp ingested_at first)
                 ┌───────────▼─────────────┐
                 │  ACCEPTED               │──▶ raw event persisted
-                │  202 (REST)             │──▶ hourly + daily aggregates updated
-                └───────────┬─────────────┘──▶ credits debited / overage flagged
-                            │
+                │  202 (REST)             │──▶ fast path fed (30s windows)
+                └───────────┬─────────────┘──▶ 5-min + hourly + daily aggregates
+                            │                  updated (or published for the
+                            │                  worker in async mode)
+                            │               ──▶ credits debited / overage flagged
+                            │                  (priced from the pricing stream
+                            │                  at occurred_at — ADR-0016)
               retry, same   │  Redis SETNX hit, or
               transaction_id│  Postgres unique-constraint violation
                             ▼
@@ -85,7 +107,10 @@ movements are append-only ledger rows.
 | --- | --- | --- |
 | `POST /api/v1/events` | `202` + `{"transactionId","status":"ACCEPTED","subject","metric"}` | `200` + `"status":"DUPLICATE"`; `400` validation; `429` + `Retry-After` |
 | `POST /api/v1/events/batch` | `202` + per-event result list (max 100) | `400` if > 100 events |
-| `GET /api/v1/usage/{subject}?metric=&window=HOURLY\|DAILY&from=&to=` | `200` + array of `AggregatedUsage` rows | `400` on bad window/dates |
+| `GET /api/v1/usage/{subject}?metric=&window=HOURLY\|DAILY\|FIVE_MINUTE&from=&to=` | `200` + array of `AggregatedUsage` rows | `400` on bad window/dates |
+| `GET /api/v1/usage/fast/{subject}?metric=` | `200` + array of open 30-second fast-path windows (ADR-0015) | `200` + `[]` when nothing is still open — never bill from this |
+| `GET /api/v1/reconciliation?subject=&metric=&from=&to=` | `200` + `ReconciliationReport` (raw vs slow vs fast) | `400` if `from` is not before `to` |
+| `GET /api/v1/reconciliation/ledger/{subject}?metric=` | `200` + `LedgerVerification` (hash chain holds or first break) | — |
 | `GET /api/v1/entitlements/{subject}` | `200` + entitlements (incl. `creditBalance`) | `200` + `[]` if none |
 | `POST /api/v1/entitlements/{subject}/{metric}/top-up` | `200` + updated entitlement | `400` if amount ≤ 0; `400` if no entitlement |
 

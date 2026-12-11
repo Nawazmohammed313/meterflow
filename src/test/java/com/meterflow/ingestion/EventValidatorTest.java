@@ -138,4 +138,29 @@ class EventValidatorTest {
             NOW.minusSeconds(30L * 86_400)),
         NOW);
   }
+
+  @Test
+  void transactionIdUpTo255CharsIsAcceptedAnd256IsRejected() {
+    // Stripe's Idempotency-Key limit is 255 chars (ADR-0014).
+    EventValidator.validate(
+        event(
+            "x".repeat(255),
+            "customer-acme",
+            "api_calls",
+            new BigDecimal("1"),
+            Instant.parse("2026-12-09T17:00:00Z")),
+        NOW);
+    assertThatThrownBy(
+            () ->
+                EventValidator.validate(
+                    event(
+                        "x".repeat(256),
+                        "customer-acme",
+                        "api_calls",
+                        new BigDecimal("1"),
+                        Instant.parse("2026-12-09T17:00:00Z")),
+                    NOW))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("255");
+  }
 }

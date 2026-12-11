@@ -1,15 +1,16 @@
 # Service map — meterflow
 
 How meterflow is deployed, who owns what, and how the pieces talk.
-The decisions behind this map are ADR-0010 (service boundaries) and
-ADR-0011 (the aggregation split point); the one-database rule is
-ADR-0008.
+The decisions behind this map are ADR-0010 (service boundaries),
+ADR-0011 (the aggregation split point), and ADR-0014–0017 (the
+Stripe-modelled fast/slow path, pricing stream, and reconciliation);
+the one-database rule is ADR-0008.
 
 ## Deployables
 
 | Deployable | Dir / image | Port | Owns | Health | Metrics job |
 |---|---|---|---|---|---|
-| `meterflow-app` (ingestion + query API) | `src/` (same image as the worker) | 8080 | Ingest (REST + Kafka), validation, dedup, raw events, usage/entitlement queries, rate limiting | `/actuator/health` | `meterflow` |
+| `meterflow-app` (ingestion + query API) | `src/` (same image as the worker) | 8080 | Ingest (REST + Kafka), validation, dedup, raw events, fast-path 30s windows, usage/entitlement/reconciliation queries, rate limiting | `/actuator/health` | `meterflow` |
 | `aggregation-worker` (split shape only) | same image, `METERFLOW_AGGREGATION_MODE=async` | 8081 | Windowed aggregation + entitlement application, from Kafka | `/actuator/health` | `meterflow-aggregation-worker` |
 | `dashboard` | `frontend/` | 3000 (mapped 3001) | Read-only operator UI | Next.js built-in | — |
 | `postgres` | Compose only | 5432 | One DB `meterflow` for both deployables (ADR-0010 — table ownership, not database-per-service, yet) | `pg_isready` | — |
@@ -27,10 +28,10 @@ fires.
 
 | Table / topic | Owner | Notes |
 |---|---|---|
-| `usage_events` | ingestion (`meterflow-app`) | Append-only; the audit trail aggregates reconcile against |
-| `aggregated_usage` | aggregation (inline in sync mode, worker in async mode) | One row per (subject, metric, window, start); upsert only |
+| `usage_events` | ingestion (`meterflow-app`) | Append-only; the audit trail aggregates reconcile against. Each row carries `ingested_at`, stamped once at the edge (ADR-0017) |
+| `aggregated_usage` | aggregation (inline in sync mode, worker in async mode) | One row per (subject, metric, window, start); upsert only. Windows: 5-minute (slow path), hourly, daily |
 | `aggregation_processed` | aggregation worker | Dedup marker; PK `transaction_id`. Only the worker writes it |
-| `entitlements`, `credit_ledger` | entitlement (inline in sync mode, worker in async mode) | Credit decisions read aggregates in the same transaction as the credit write |
+| `entitlements`, `credit_ledger` | entitlement (inline in sync mode, worker in async mode) | Credit decisions read aggregates in the same transaction as the credit write; ledger rows are hash-chained (ADR-0017) |
 | `billable_metrics` | ingestion API (admin writes) | Metric definitions |
 | `usage-events` (Kafka) | producers → ingestion consumer (`meterflow-ingestion`) / worker (`meterflow-aggregation`) | Keyed by `subject` |
 | `usage-events-dlq` | DLQ runbook (human replay) | No automatic consumer |

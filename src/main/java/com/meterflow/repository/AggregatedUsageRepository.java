@@ -31,9 +31,22 @@ public interface AggregatedUsageRepository extends JpaRepository<AggregatedUsage
           Instant to);
 
   /**
-   * Keyset page for the cursor endpoint: windows after {@code after}, within the requested range.
-   * Served from the (subject, metric_name, window_type, window_start) unique index.
+   * Slow-path rows overlapping a half-open window: window starts in {@code [from, to)}. Used by
+   * reconciliation (ADR-0017) to compare the durable 5-minute aggregates against the raw-event
+   * re-derivation for the same range. The end is exclusive — a row starting exactly at {@code to}
+   * belongs to the next window.
    */
+  @Query(
+      "select a from AggregatedUsage a where a.subject = :subject"
+          + " and a.metricName = :metricName and a.windowType = :windowType"
+          + " and a.windowStart >= :from and a.windowStart < :to"
+          + " order by a.windowStart asc")
+  List<AggregatedUsage> findSlowPathWindows(
+      @Param("subject") String subject,
+      @Param("metricName") String metricName,
+      @Param("windowType") AggregatedUsage.WindowType windowType,
+      @Param("from") Instant from,
+      @Param("to") Instant to);
   @Query(
       "select a from AggregatedUsage a where a.subject = :subject"
           + " and a.metricName = :metricName and a.windowType = :windowType"

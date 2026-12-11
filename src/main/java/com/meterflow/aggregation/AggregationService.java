@@ -14,13 +14,16 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Incremental windowed aggregation.
+ * Incremental windowed aggregation — the durable slow path.
  *
- * <p>Each accepted event updates two rollup rows — the hour and the day containing {@code
- * occurred_at} — via a single atomic Postgres upsert ({@code ON CONFLICT … DO UPDATE}). There is no
- * batch job and no on-read scan: the aggregates are always current, and a replay of an
- * already-accepted event never reaches this code because ingestion dedups first. The {@code MAX}
- * rollup (for gauge metrics such as {@code active_seats}) keeps the peak value in the window.
+ * <p>Each accepted event updates three rollup rows — the 5-minute, hour, and day containing {@code
+ * occurred_at} — via a single atomic Postgres upsert ({@code ON CONFLICT … DO UPDATE}). The
+ * 5-minute window is the Stripe-modelled slow path ("How we built it: Usage-based billing":
+ * 5-minute window, events written to disk in a transactional ledger, accommodating delayed /
+ * out-of-order events); HOURLY/DAILY remain the billing read-model windows. There is no batch job
+ * and no on-read scan: the aggregates are always current, and a replay of an already-accepted
+ * event never reaches this code because ingestion dedups first. The {@code MAX} rollup (for gauge
+ * metrics such as {@code active_seats}) keeps the peak value in the window.
  *
  * <p>At very high volume this synchronous step would move to a stream processor (Kafka Streams /
  * Flink); see ADR-0003 for that trade-off. The upsert contract (one row per window, atomic
@@ -54,6 +57,10 @@ public class AggregationService {
       // order events arrive in cannot change the result. An event
       // exactly on a window boundary belongs to the window starting
       // at that instant (truncation is a floor, not a round).
+      applyWindow(
+          event,
+          AggregatedUsage.WindowType.FIVE_MINUTE,
+          truncateToFiveMinutes(event.getOccurredAt()));
       applyWindow(event, AggregatedUsage.WindowType.HOURLY, truncateToHour(event.getOccurredAt()));
       applyWindow(event, AggregatedUsage.WindowType.DAILY, truncateToDay(event.getOccurredAt()));
     } finally {
@@ -64,9 +71,11 @@ public class AggregationService {
   private void applyWindow(
       UsageEvent event, AggregatedUsage.WindowType windowType, Instant windowStart) {
     Instant windowEnd =
-        windowType == AggregatedUsage.WindowType.HOURLY
-            ? windowStart.plus(1, ChronoUnit.HOURS)
-            : windowStart.plus(1, ChronoUnit.DAYS);
+        switch (windowType) {
+          case FIVE_MINUTE -> windowStart.plus(5, ChronoUnit.MINUTES);
+          case HOURLY -> windowStart.plus(1, ChronoUnit.HOURS);
+          case DAILY -> windowStart.plus(1, ChronoUnit.DAYS);
+        };
     aggregatedUsageRepository.upsert(
         event.getSubject(),
         event.getType(),
@@ -119,10 +128,19 @@ public class AggregationService {
     return instant.truncatedTo(ChronoUnit.DAYS);
   }
 
+  /** Start of the 5-minute slow-path window containing {@code instant} (floor, never round). */
+  static Instant truncateToFiveMinutes(Instant instant) {
+    long epochSeconds = instant.getEpochSecond();
+    long startSeconds = Math.floorDiv(epochSeconds, 5 * 60) * (5 * 60);
+    return Instant.ofEpochSecond(startSeconds);
+  }
+
   /** Start of the window containing {@code occurredAt} (floor, never round). */
   static Instant windowStartFor(AggregatedUsage.WindowType window, Instant occurredAt) {
-    return window == AggregatedUsage.WindowType.HOURLY
-        ? truncateToHour(occurredAt)
-        : truncateToDay(occurredAt);
+    return switch (window) {
+      case FIVE_MINUTE -> truncateToFiveMinutes(occurredAt);
+      case HOURLY -> truncateToHour(occurredAt);
+      case DAILY -> truncateToDay(occurredAt);
+    };
   }
 }

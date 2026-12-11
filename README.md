@@ -62,17 +62,21 @@ ingests events; it is what it refuses to get wrong.
 
 ```
   client ──REST──▶┌──────────────────────┐
-  producer ─Kafka▶│  meterflow app       │  validate → dedup → persist
-                  │  (Spring Boot 3)     │  → aggregate → credits
+  producer ─Kafka▶│  meterflow app       │  edge: validate → stamp
+                  │  (Spring Boot 3)     │  → dedup → persist
                   └──────┬───────┬───────┘
                          │       │
               ┌──────────▼─┐ ┌───▼────┐  ┌──────────┐
               │ PostgreSQL │ │ Redis  │  │  Kafka   │
               │ events,    │ │ idem-  │  │  usage-  │
-              │ aggregates,│ │ potency│  │  events  │
-              │ entitlements│ │ + rate │  │  + DLQ   │
-              │ ledger     │ │ limit  │  └──────────┘
-              └────────────┘ └────────┘
+              │ aggregates │ │ potency│  │  events  │
+              │ (5-min +   │ │ + rate │  │  + DLQ   │
+              │ hourly +   │ │ limit  │  └──────────┘
+              │ daily),    │ └────────┘
+              │ entitlements,
+              │ hash-chained
+              │ ledger     │
+              └────────────┘
                          │
               ┌──────────▼──────────────┐
               │ /actuator/prometheus →  │
@@ -80,12 +84,42 @@ ingests events; it is what it refuses to get wrong.
               └─────────────────────────┘
 ```
 
+Fast path (in-memory 30-second windows, never billed from) and slow
+path (durable 5-minute windows in Postgres) both hang off the same
+ingest step — see [`docs/architecture.md`](docs/architecture.md).
+
 Full C4 (context / container / component / code), the data model, and
 the trade-offs are in [`docs/architecture.md`](docs/architecture.md);
 every decision, including rejected alternatives, is an ADR in
-[`docs/adr/`](docs/adr/) (12 ADRs — see below). Service map (ingestion,
+[`docs/adr/`](docs/adr/) (17 ADRs — see below). Service map (ingestion,
 aggregation, entitlement — which concern is a deployable and why):
 [`docs/service-map.md`](docs/service-map.md).
+
+## How this maps to Stripe
+
+meterflow's usage-based-billing shape is **modelled on Stripe's
+published architecture** — the engineering posts and docs named in
+[`docs/real-world-model.md`](docs/real-world-model.md) — with
+**original code, no copied code, and no affiliation with Stripe**.
+In short:
+
+| Stripe pattern | Here |
+| --- | --- |
+| Async edge → event bus | Validate / rate-limit / stamp at the edge, then Kafka `usage-events` |
+| Fast path: 30s in-memory tumbling window | `stream/FastPathWindowStore` — near-real-time reads only, never billed from |
+| Slow path: 5-min window to a transactional ledger | `FIVE_MINUTE` Postgres upserts + hash-chained credit ledger |
+| Pricing as a stream zipped to usage | `pricing/PricingService` — rated at the event's `occurred_at`, in whole cents |
+| Reconciliation by pre-ingestion timestamp metadata | `ingested_at` stamped at the edge; `GET /api/v1/reconciliation` compares fast path, slow path, and raw events |
+| Immutable ledger, revert not mutate | Append-only `credit_ledger` with a SHA-256 hash chain |
+| Idempotency-Key ≤ 255 chars, ≥ 24 h retention | `transaction_id` ≤ 255 chars; Redis TTL 7 days + permanent Postgres unique constraint |
+
+Deliberately **not** Stripe: no active-active dual region, no
+Flink/Kafka Streams, no saved-response idempotency replay, and no
+Stripe integration of any kind (no keys, no SDK, no webhooks —
+ADR-0009). No Stripe scale numbers are claimed, and no scale numbers
+are claimed for meterflow either. The full decision, including what
+was rejected and why, is ADR-0014; fast/slow path is ADR-0015,
+pricing is ADR-0016, reconciliation + ledger chain is ADR-0017.
 
 ## Dashboard
 
@@ -180,7 +214,7 @@ a test, or a measured result, not an adjective.
 | **Observability** | Micrometer counters/timers by outcome (never by subject — no cardinality explosion), Prometheus scrape, provisioned Grafana dashboard, Actuator health, structured logging with correlation/trace ids, OpenTelemetry tracing (Jaeger) | `metrics/MeterflowMetrics.java`, `grafana/meterflow-dashboard.json`, `docs/observability.md`, `docs/alerts.md`, ADR-0012 |
 | **Error handling / DLQ** | Kafka failures publish the original event to `usage-events-dlq` and ack (never stall a partition); the DLQ is durable — a `dlq_events` row is persisted before the Kafka send — and replay is a deliberate, audited operation via `POST /api/v1/dlq/{id}/replay` | `ingestion/DeadLetterPublisher.java`, `KafkaEventConsumerTest.java`, `docs/runbooks/dlq-replay.md` |
 | **Scalability** | Stateless services (HPA 2–6, PDB), HikariCP pool, hot-path indexes, cursor pagination on usage reads, Redis catalogue cache (5-min TTL, fail open), bounded async executor, chaos-tested failure modes (Kafka/Redis/Postgres down) | `docs/scalability.md`, `docs/reliability.md`, `docs/failure-modes.md`, `docs/chaos-tests.md`, ADR-0012 |
-| **Design judgement** | 13 ADRs with rejected alternatives: outbox vs polling vs synchronous (ADR-0007), Postgres-per-service (ADR-0008), ClickHouse optional (ADR-0004), no Stripe here (ADR-0009), service boundaries (ADR-0010), the async aggregation split point (ADR-0011), scalability (ADR-0012), real authentication & authorisation (ADR-0013) | `docs/adr/` |
+| **Design judgement** | 17 ADRs with rejected alternatives: outbox vs polling vs synchronous (ADR-0007), Postgres-per-service (ADR-0008), ClickHouse optional (ADR-0004), no Stripe here (ADR-0009), service boundaries (ADR-0010), the async aggregation split point (ADR-0011), scalability (ADR-0012), real authentication & authorisation (ADR-0013), modelling Stripe's usage-based billing (ADR-0014), fast/slow path windows (ADR-0015), pricing as a stream (ADR-0016), reconciliation by pre-ingestion timestamp + hash-chained ledger (ADR-0017) | `docs/adr/` |
 
 ## How to run
 
@@ -483,15 +517,25 @@ service needs it — ADR-0007).
 | 0009 | No Stripe in meterflow — webhook handling lives in centledger |
 | 0010 | Service boundaries: ingestion, aggregation, entitlement as deployable concerns |
 | 0011 | The aggregation split point — sync to async worker, dedup contract, publish-after-commit gap |
+| 0012 | Scalability, reliability, observability (HPA, PDBs, probes) |
+| 0013 | Real authentication/authorisation (JWT + RBAC + API keys) |
+| 0014 | Modelling Stripe's usage-based billing — what was taken, what was not |
+| 0015 | Fast path / slow path windows (30s in-memory, 5-min durable) |
+| 0016 | Pricing as a stream zipped to usage |
+| 0017 | Reconciliation by pre-ingestion timestamp + hash-chained ledger |
 
 ## Project layout
 
 ```
 meterflow/
 ├── src/main/java/com/meterflow/
-│   ├── api/            # REST controllers
+│   ├── api/            # REST controllers (incl. fast-path reads, reconciliation)
 │   ├── ingestion/      # REST + Kafka ingestion, idempotency, DLQ
-│   ├── aggregation/    # windowed rollups
+│   ├── stream/         # edge envelope, fast-path 30s windows, evictor
+│   ├── pricing/        # pricing stream (rated at occurred_at, whole cents)
+│   ├── reconciliation/ # raw-vs-slow-vs-fast reconciliation, ledger verify
+│   ├── ledger/         # SHA-256 hash chain for the credit ledger
+│   ├── aggregation/    # windowed rollups (5-min + hourly + daily)
 │   ├── entitlement/    # entitlements + prepaid credits
 │   ├── ratelimit/      # Redis token bucket
 │   ├── model/          # JPA entities
@@ -499,13 +543,14 @@ meterflow/
 │   ├── config/         # Kafka / Redis config
 │   ├── metrics/        # Micrometer counters + timers
 │   └── exception/      # error envelope + handlers
-├── src/main/resources/db/migration/V1__init.sql
-├── src/test/java/com/meterflow/   # 14 tests, incl. Testcontainers integration
+├── src/main/resources/db/migration/V1__init.sql … V6__idempotency_key_255.sql
+├── src/test/java/com/meterflow/   # 37 test classes, 175 tests (unit + Testcontainers integration)
 ├── docs/
 │   ├── architecture.md  # C4
+│   ├── real-world-model.md  # how this maps to Stripe (sources, no copied code)
 │   ├── event-contracts.md
 │   ├── security.md
-│   ├── adr/             # 12 ADRs
+│   ├── adr/             # 17 ADRs
 │   └── runbooks/        # DLQ replay, incident
 ├── load-tests/          # k6 script + RESULTS.md (targets, no measured numbers yet)
 ├── grafana/             # dashboard JSON + provisioning
@@ -527,6 +572,14 @@ meterflow/
   async` runs the aggregation worker — ADR-0011). At very high volume
   the worker itself would move to a Kafka Streams / Flink job (ADR-0003).
 - ClickHouse is a documented extension point, not a wired sink.
+- Stripe-model limits (ADR-0014/0015/0017): no active-active dual
+  region, no Flink/Kafka Streams (Postgres upserts are the slow
+  path), no saved-response idempotency replay (a duplicate returns a
+  fresh `DUPLICATE` result), and the fast path is per-process memory
+  — a restart drops open windows and split mode leaves the worker
+  with an empty fast path. The ledger hash chain detects tampering;
+  it does not prevent it, and concurrent writers for one ledger can
+  fork it (verification reports the fork).
 - No load-test numbers measured yet; CI is the verification that runs
   in this repo's environment (no Java/Maven/Docker were available
   where the project was assembled, so `mvn test` could not be run

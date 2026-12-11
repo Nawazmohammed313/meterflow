@@ -7,7 +7,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -80,7 +79,6 @@ public class ApiKeyService {
   private final Map<String, Record> byId = new ConcurrentHashMap<>();
   private final Clock clock;
 
-    @Autowired
   public ApiKeyService(AuthProperties properties) {
     this(properties, Clock.systemUTC());
   }

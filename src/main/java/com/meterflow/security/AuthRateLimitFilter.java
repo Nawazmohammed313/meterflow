@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -83,7 +84,9 @@ public class AuthRateLimitFilter extends OncePerRequestFilter {
               : 0;
     }
     if (limited) {
-      response.setStatus(429);
+      // The Servlet API has no 429 constant (HttpServletResponse has
+      // none for SC_TOO_MANY_REQUESTS), so the status comes from Spring.
+      response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
       response.setHeader("Retry-After", String.valueOf(retryAfterSeconds));
       response.setContentType("application/json");
       response

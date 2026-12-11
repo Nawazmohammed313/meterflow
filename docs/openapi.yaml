@@ -147,7 +147,7 @@ paths:
       summary: Windowed aggregates for a subject + metric
       description: >-
         A single indexed lookup over aggregated_usage — it never scans
-        raw events. Windows are HOURLY or DAILY.
+        raw events. Windows are HOURLY, DAILY or FIVE_MINUTE (the durable 5-minute slow-path window).
       parameters:
         - name: subject
           in: path
@@ -161,7 +161,7 @@ paths:
           example: "api_calls"
         - name: window
           in: query
-          schema: { type: string, enum: [HOURLY, DAILY], default: HOURLY }
+          schema: { type: string, enum: [HOURLY, DAILY, FIVE_MINUTE], default: HOURLY }
         - name: from
           in: query
           required: true
@@ -200,7 +200,7 @@ paths:
           schema: { type: string }
         - name: window
           in: query
-          schema: { type: string, enum: [HOURLY, DAILY], default: HOURLY }
+          schema: { type: string, enum: [HOURLY, DAILY, FIVE_MINUTE], default: HOURLY }
         - name: from
           in: query
           required: true
@@ -230,6 +230,107 @@ paths:
                     items: { $ref: "#/components/schemas/AggregatedUsage" }
                   nextCursor: { type: string, nullable: true }
                   hasMore: { type: boolean }
+  /api/v1/usage/fast/{subject}:
+    get:
+      tags: [Usage]
+      summary: Open fast-path windows for a subject + metric
+      description: >-
+        In-memory 30-second tumbling windows that have not closed yet.
+        Empty when the windows already closed and were evicted, or when
+        no events arrived in the current window — an empty list is not
+        zero usage, it is 'nothing still open'. Never bill from this
+        endpoint (ADR-0015).
+      parameters:
+        - name: subject
+          in: path
+          required: true
+          schema: { type: string }
+          example: "customer-acme"
+        - name: metric
+          in: query
+          required: true
+          schema: { type: string }
+          example: "api_calls"
+      responses:
+        "200":
+          description: Open fast-path windows, newest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/FastPathWindow" }
+        "401": { description: Missing or invalid Bearer <redacted> }
+        "403": { description: Subject not in the caller's allow-list }
+  /api/v1/reconciliation:
+    get:
+      tags: [Reconciliation]
+      summary: Reconcile one window — raw events vs slow path vs fast path
+      description: >-
+        Re-derives SUM/COUNT from raw usage_events for the window
+        (ground truth) and compares them with the durable 5-minute
+        slow-path aggregates and the still-open in-memory fast-path
+        windows. The window is half-open [from, to) and is expected to
+        align to 5-minute boundaries. A slow-path mismatch means an
+        event was persisted but never aggregated; a null fast-path
+        total means those windows were already evicted, not that usage
+        was zero. Reports only — never repairs (ADR-0017).
+      parameters:
+        - name: subject
+          in: query
+          required: true
+          schema: { type: string }
+          example: "customer-acme"
+        - name: metric
+          in: query
+          required: true
+          schema: { type: string }
+          example: "api_calls"
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+          example: "2026-12-09T18:00:00Z"
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+          example: "2026-12-09T18:05:00Z"
+      responses:
+        "200":
+          description: Reconciliation report for the window.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReconciliationReport" }
+        "400": { description: Missing/invalid metric, from or to }
+        "401": { description: Missing or invalid Bearer <redacted> }
+        "403": { description: Subject not in the caller's allow-list }
+  /api/v1/reconciliation/ledger/{subject}:
+    get:
+      tags: [Reconciliation]
+      summary: Verify one credit-ledger hash chain
+      description: >-
+        Replays the (subject, metric) credit ledger in id order and
+        recomputes every entry's SHA-256 hash chain link. Rows written
+        before the chain existed (null hashes) are skipped, not failed.
+      parameters:
+        - name: subject
+          in: path
+          required: true
+          schema: { type: string }
+          example: "customer-acme"
+        - name: metric
+          in: query
+          required: true
+          schema: { type: string }
+          example: "api_calls"
+      responses:
+        "200":
+          description: Ledger verification result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerVerification" }
+        "401": { description: Missing or invalid Bearer <redacted> }
+        "403": { description: Subject not in the caller's allow-list }
   /api/v1/entitlements/{subject}:
     get:
       tags: [Entitlements]
@@ -712,7 +813,7 @@ components:
       properties:
         transaction_id:
           type: string
-          maxLength: 128
+          maxLength: 255
           description: Client-chosen idempotency key, unique per subject.
         subject:
           type: string
@@ -751,13 +852,53 @@ components:
       properties:
         subject: { type: string }
         metricName: { type: string }
-        windowType: { type: string, enum: [HOURLY, DAILY] }
+        windowType: { type: string, enum: [HOURLY, DAILY, FIVE_MINUTE] }
         windowStart: { type: string, format: date-time }
         windowEnd: { type: string, format: date-time }
         sumValue: { type: number, format: decimal }
         eventCount: { type: integer, format: int64 }
         maxValue: { type: number, format: decimal, nullable: true }
         updatedAt: { type: string, format: date-time }
+    FastPathWindow:
+      type: object
+      description: One still-open in-memory 30-second window (ADR-0015). Never bill from it.
+      properties:
+        subject: { type: string }
+        metric: { type: string }
+        windowStart: { type: string, format: date-time }
+        windowEnd: { type: string, format: date-time }
+        sum: { type: number, format: decimal }
+        count: { type: integer, format: int64 }
+        max: { type: number, format: decimal, nullable: true }
+        maxIngestedAt: { type: string, format: date-time, nullable: true }
+    ReconciliationReport:
+      type: object
+      description: Raw events vs slow path vs fast path for one window (ADR-0017).
+      properties:
+        subject: { type: string }
+        metric: { type: string }
+        windowStart: { type: string, format: date-time }
+        windowEnd: { type: string, format: date-time }
+        rawSum: { type: number, format: decimal, description: "Re-derived from raw usage_events (ground truth)." }
+        rawCount: { type: integer, format: int64 }
+        maxIngestedAt: { type: string, format: date-time, nullable: true, description: "Newest pre-ingestion edge stamp in the window." }
+        lateArrivals: { type: integer, format: int64, description: "Events with occurred_at inside the window but ingested_at outside it." }
+        slowPathSum: { type: number, format: decimal }
+        slowPathCount: { type: integer, format: int64 }
+        slowPathMatches: { type: boolean }
+        fastPathSum: { type: number, format: decimal, nullable: true, description: "Null when no fast-path windows are still open in the range." }
+        fastPathCount: { type: integer, format: int64, nullable: true }
+        fastPathMatches: { type: boolean, nullable: true, description: "Null when the fast path does not cover the whole window." }
+        notes: { type: array, items: { type: string } }
+    LedgerVerification:
+      type: object
+      description: Result of verifying one (subject, metric) credit-ledger hash chain.
+      properties:
+        subject: { type: string }
+        metric: { type: string }
+        entryCount: { type: integer, format: int64 }
+        valid: { type: boolean }
+        detail: { type: string, description: "First break found, or the count of entries verified." }
     Entitlement:
       type: object
       properties:
@@ -778,6 +919,14 @@ components:
         balanceAfter: { type: number, format: decimal }
         type: { type: string, enum: [DEBIT, TOP_UP, OVERAGE_EXCEEDED] }
         referenceTransactionId: { type: string, nullable: true }
+        previousHash:
+          type: string
+          nullable: true
+          description: SHA-256 of the previous ledger entry for this (subject, metric), or GENESIS for the first chained entry. Null for rows written before the chain existed.
+        entryHash:
+          type: string
+          nullable: true
+          description: SHA-256 of this entry's fields plus previousHash. Null for rows written before the chain existed.
         createdAt: { type: string, format: date-time }
     BillableMetric:
       type: object

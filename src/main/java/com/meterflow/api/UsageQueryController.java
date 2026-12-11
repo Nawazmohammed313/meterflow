@@ -40,7 +40,8 @@ public class UsageQueryController {
       summary = "Windowed aggregates for a subject + metric",
       description =
           "A single indexed lookup over aggregated_usage — it never scans "
-              + "raw events. Windows are HOURLY or DAILY. Any authenticated caller "
+              + "raw events. Windows are HOURLY, DAILY or FIVE_MINUTE (the "
+              + "durable 5-minute slow-path window, ADR-0015). Any authenticated caller "
               + "whose token's subject allow-list includes this subject (403 otherwise).")
   @ApiResponses({
     @ApiResponse(

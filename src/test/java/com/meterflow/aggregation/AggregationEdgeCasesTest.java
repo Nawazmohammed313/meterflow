@@ -41,7 +41,7 @@ class AggregationEdgeCasesTest {
     AggregatedUsageRepository repo = mock(AggregatedUsageRepository.class);
     service(repo).apply(event("txn-boundary", Instant.parse("2026-12-09T18:00:00Z")));
     ArgumentCaptor<Instant> starts = ArgumentCaptor.forClass(Instant.class);
-    verify(repo, times(2))
+    verify(repo, times(3))
         .upsert(
             eq("customer-acme"),
             eq("api_calls"),
@@ -50,7 +50,10 @@ class AggregationEdgeCasesTest {
             any(),
             eq(new BigDecimal("10")));
     assertThat(starts.getAllValues())
-        .contains(Instant.parse("2026-12-09T18:00:00Z"), Instant.parse("2026-12-09T00:00:00Z"));
+        .contains(
+            Instant.parse("2026-12-09T18:00:00Z"),
+            Instant.parse("2026-12-09T18:00:00Z"),
+            Instant.parse("2026-12-09T00:00:00Z"));
   }
 
   @Test
@@ -58,7 +61,7 @@ class AggregationEdgeCasesTest {
     AggregatedUsageRepository repo = mock(AggregatedUsageRepository.class);
     service(repo).apply(event("txn-before", Instant.parse("2026-12-09T17:59:59.999Z")));
     ArgumentCaptor<Instant> starts = ArgumentCaptor.forClass(Instant.class);
-    verify(repo, times(2))
+    verify(repo, times(3))
         .upsert(
             eq("customer-acme"),
             eq("api_calls"),
@@ -67,7 +70,10 @@ class AggregationEdgeCasesTest {
             any(),
             eq(new BigDecimal("10")));
     assertThat(starts.getAllValues())
-        .contains(Instant.parse("2026-12-09T17:00:00Z"), Instant.parse("2026-12-09T00:00:00Z"));
+        .contains(
+            Instant.parse("2026-12-09T17:55:00Z"),
+            Instant.parse("2026-12-09T17:00:00Z"),
+            Instant.parse("2026-12-09T00:00:00Z"));
   }
 
   @Test
@@ -76,7 +82,7 @@ class AggregationEdgeCasesTest {
     // Received in December, occurred 9 November: the daily window is 9 Nov.
     service(repo).apply(event("txn-late", Instant.parse("2026-11-09T10:15:00Z")));
     ArgumentCaptor<Instant> starts = ArgumentCaptor.forClass(Instant.class);
-    verify(repo, times(2))
+    verify(repo, times(3))
         .upsert(
             eq("customer-acme"),
             eq("api_calls"),
@@ -85,7 +91,10 @@ class AggregationEdgeCasesTest {
             any(),
             eq(new BigDecimal("10")));
     assertThat(starts.getAllValues())
-        .contains(Instant.parse("2026-11-09T10:00:00Z"), Instant.parse("2026-11-09T00:00:00Z"));
+        .contains(
+            Instant.parse("2026-11-09T10:15:00Z"),
+            Instant.parse("2026-11-09T10:00:00Z"),
+            Instant.parse("2026-11-09T00:00:00Z"));
   }
 
   @Test
@@ -94,10 +103,10 @@ class AggregationEdgeCasesTest {
     AggregationService svc = service(repo);
     svc.apply(event("txn-later", Instant.parse("2026-12-09T18:30:00Z")));
     svc.apply(event("txn-earlier", Instant.parse("2026-12-09T18:10:00Z")));
-    // Four upserts (2 events x 2 windows); both hourly upserts hit 18:00.
+    // Six upserts (2 events x 3 windows); both hourly upserts hit 18:00.
     ArgumentCaptor<String> windows = ArgumentCaptor.forClass(String.class);
     ArgumentCaptor<Instant> starts = ArgumentCaptor.forClass(Instant.class);
-    verify(repo, times(4))
+    verify(repo, times(6))
         .upsert(
             eq("customer-acme"),
             eq("api_calls"),
@@ -106,11 +115,16 @@ class AggregationEdgeCasesTest {
             any(),
             eq(new BigDecimal("10")));
     assertThat(windows.getAllValues())
-        .containsExactlyInAnyOrder("HOURLY", "DAILY", "HOURLY", "DAILY");
+        .containsExactlyInAnyOrder(
+            "FIVE_MINUTE", "HOURLY", "DAILY", "FIVE_MINUTE", "HOURLY", "DAILY");
     assertThat(starts.getAllValues())
         .containsExactlyInAnyOrder(
-            Instant.parse("2026-12-09T18:00:00Z"), Instant.parse("2026-12-09T00:00:00Z"),
-            Instant.parse("2026-12-09T18:00:00Z"), Instant.parse("2026-12-09T00:00:00Z"));
+            Instant.parse("2026-12-09T18:30:00Z"),
+            Instant.parse("2026-12-09T18:00:00Z"),
+            Instant.parse("2026-12-09T00:00:00Z"),
+            Instant.parse("2026-12-09T18:10:00Z"),
+            Instant.parse("2026-12-09T18:00:00Z"),
+            Instant.parse("2026-12-09T00:00:00Z"));
   }
 
   @Test
@@ -132,6 +146,10 @@ class AggregationEdgeCasesTest {
 
   @Test
   void windowStartForFloorsToWindowStart() {
+    assertThat(
+            AggregationService.windowStartFor(
+                AggregatedUsage.WindowType.FIVE_MINUTE, Instant.parse("2026-12-09T18:23:45Z")))
+        .isEqualTo(Instant.parse("2026-12-09T18:20:00Z"));
     assertThat(
             AggregationService.windowStartFor(
                 AggregatedUsage.WindowType.HOURLY, Instant.parse("2026-12-09T18:59:59Z")))

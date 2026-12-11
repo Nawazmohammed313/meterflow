@@ -56,6 +56,12 @@ meterflow:
     # aggregation-worker deployable applies aggregation + entitlement
     # (ADR-0011). Flip with METERFLOW_AGGREGATION_MODE=async.
     mode: ${METERFLOW_AGGREGATION_MODE:sync}
+  fast-path:
+    # In-memory 30-second tumbling windows (ADR-0015, Stripe fast path).
+    # window-seconds must stay 30 unless the slow path and the docs move
+    # with it; evict-interval-ms is how often closed windows are drained.
+    window-seconds: ${METERFLOW_FAST_PATH_WINDOW_SECONDS:30}
+    evict-interval-ms: ${METERFLOW_FAST_PATH_EVICT_INTERVAL_MS:30000}
 
 management:
   endpoints:

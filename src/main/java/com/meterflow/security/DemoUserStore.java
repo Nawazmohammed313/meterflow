@@ -6,7 +6,6 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
@@ -87,7 +86,6 @@ public class DemoUserStore {
   private final PasswordEncoder passwordEncoder;
   private final PasswordPolicy.BreachedPasswordChecker breachedPasswordChecker;
 
-    @Autowired
   public DemoUserStore(AuthProperties properties, PasswordEncoder passwordEncoder) {
     this(properties, passwordEncoder, new PasswordPolicy.NoOpBreachedPasswordChecker());
   }
