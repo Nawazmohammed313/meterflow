@@ -26,7 +26,7 @@
         <testcontainers.version>1.20.4</testcontainers.version>
         <spotless.version>2.44.0</spotless.version>
         <springdoc.version>2.6.0</springdoc.version>
-        <jacoco.version>0.8.12</jacoco.version>
+        <jacoco.version>0.8.16</jacoco.version>
     <sonar.maven.plugin.version>3.11.0.4183</sonar.maven.plugin.version>
     <!-- SonarQube / SonarCloud (docs/SONAR.md). The Maven plugin analyses
          the Java sources; the repo-wide scan (Java + TypeScript) runs in CI via sonar-scanner, driven by
